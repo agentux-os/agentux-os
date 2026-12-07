@@ -61,7 +61,11 @@ env:
   # COSMIC's installer turns on Fedora's Initial Setup for the account, as its
   # live installer does; Plasma's account comes from plasma-setup.
   ISO_CONFIG: disk_config/${{ inputs.variant == 'cosmic' && 'iso-cosmic' || 'iso' }}.toml
-  BIB: quay.io/centos-bootc/bootc-image-builder:latest
+  # Pinned to the 2026-11-24 build: the 2026-12-07 rebuild of :latest
+  # (sha256:b928804c...) fails osbuild's first rpm install of the Fedora 44
+  # build root with "error reading from file sha256:...". Move back to
+  # :latest once a newer builder builds the ISO again.
+  BIB: quay.io/centos-bootc/bootc-image-builder@sha256:a829b782ecee4764edcac472d5672a76f20002143618fcfbd17dc1cc7319e642
 
 jobs:
   # One installer per architecture, each built natively: bootc-image-builder
