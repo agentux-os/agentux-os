@@ -1,7 +1,9 @@
 name: Bump AgentUX components
 
-# A release of agentux-core or agentux-desktop reaches installed systems on
-# its own up to the owner's approval (ADR 0019 in agentux-os/agentux):
+# A release of agentux-core, agentux-desktop or agentux-command reaches
+# installed systems on its own up to the owner's approval (ADR 0019 in
+# agentux-os/agentux). For Command that is the bundle in the image; a server
+# moves to it when the operator applies the command profile again:
 #
 #   1. this workflow pins the latest component releases in the Containerfile
 #      (.github/scripts/bump-agentux.sh), writes the patch's release notes
@@ -52,7 +54,7 @@ jobs:
         id: changed
         run: |
           if git diff --quiet -- Containerfile; then
-            echo "The Containerfile already pins the latest agentux-core and agentux-desktop." >> "$GITHUB_STEP_SUMMARY"
+            echo "The Containerfile already pins the latest agentux-core, agentux-desktop and agentux-command." >> "$GITHUB_STEP_SUMMARY"
             echo "bump=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -60,7 +62,9 @@ jobs:
           desktop=$(sed -n 's/^ARG AGENTUX_DESKTOP_VERSION=//p' Containerfile)
           old_core=$(git show HEAD:Containerfile | sed -n 's/^ARG AGENTUX_CORE_VERSION=//p')
           old_desktop=$(git show HEAD:Containerfile | sed -n 's/^ARG AGENTUX_DESKTOP_VERSION=//p')
-          branch="bump/core-$core-desktop-$desktop"
+          command=$(sed -n 's/^ARG AGENTUX_COMMAND_VERSION=//p' Containerfile)
+          old_command=$(git show HEAD:Containerfile | sed -n 's/^ARG AGENTUX_COMMAND_VERSION=//p')
+          branch="bump/core-$core-desktop-$desktop-command-$command"
           if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
             echo "$branch already exists: its pull request is open or merged." >> "$GITHUB_STEP_SUMMARY"
             echo "bump=false" >> "$GITHUB_OUTPUT"
@@ -72,6 +76,8 @@ jobs:
             echo "desktop=$desktop"
             echo "old_core=$old_core"
             echo "old_desktop=$old_desktop"
+            echo "command=$command"
+            echo "old_command=$old_command"
             echo "branch=$branch"
             echo "next=$(.github/scripts/next-patch.sh)"
           } >> "$GITHUB_OUTPUT"
@@ -83,6 +89,8 @@ jobs:
           DESKTOP: ${{ steps.changed.outputs.desktop }}
           OLD_CORE: ${{ steps.changed.outputs.old_core }}
           OLD_DESKTOP: ${{ steps.changed.outputs.old_desktop }}
+          COMMAND: ${{ steps.changed.outputs.command }}
+          OLD_COMMAND: ${{ steps.changed.outputs.old_command }}
           NEXT: ${{ steps.changed.outputs.next }}
         run: |
           notes="docs/releases/$NEXT.md"
@@ -97,6 +105,7 @@ jobs:
             echo
             [[ "$CORE" != "$OLD_CORE" ]] && echo "- **agentux-core $CORE** (was $OLD_CORE): [release notes](https://github.com/agentux-os/agentux-core/releases/tag/v$CORE)"
             [[ "$DESKTOP" != "$OLD_DESKTOP" ]] && echo "- **agentux-desktop $DESKTOP** (was $OLD_DESKTOP): [release notes](https://github.com/agentux-os/agentux-desktop/releases/tag/v$DESKTOP)"
+            [[ "$COMMAND" != "$OLD_COMMAND" ]] && echo "- **agentux-command $COMMAND** (was $OLD_COMMAND), the server bundle the \`command\` profile runs; reapply the profile to move to it: [release notes](https://github.com/agentux-os/agentux-command/releases/tag/v$COMMAND)"
             echo
             echo "No new ISO needed: installed systems stage it in the background and use it after the next restart."
           } > "$notes"
@@ -106,6 +115,7 @@ jobs:
         env:
           CORE: ${{ steps.changed.outputs.core }}
           DESKTOP: ${{ steps.changed.outputs.desktop }}
+          COMMAND: ${{ steps.changed.outputs.command }}
           BRANCH: ${{ steps.changed.outputs.branch }}
           NEXT: ${{ steps.changed.outputs.next }}
         run: |
@@ -113,11 +123,11 @@ jobs:
           git config user.email "agentux-release-bot@users.noreply.github.com"
           git switch -c "$BRANCH"
           git add Containerfile docs/releases
-          git commit -m "Bump agentux-core to $CORE and agentux-desktop to $DESKTOP" \
+          git commit -m "Bump agentux-core to $CORE, agentux-desktop to $DESKTOP and agentux-command to $COMMAND" \
             -m "Pinned by the bump workflow from the components' latest releases; the next patch release is $NEXT."
           git push origin "$BRANCH"
           url=$(gh pr create --base main --head "$BRANCH" \
-            --title "Bump agentux-core to $CORE and agentux-desktop to $DESKTOP" \
+            --title "Bump agentux-core to $CORE, agentux-desktop to $DESKTOP and agentux-command to $COMMAND" \
             --body "Pins the latest component releases (\`.github/scripts/bump-agentux.sh\`) with their checksums, and adds \`docs/releases/$NEXT.md\`. Once main's build of the merge is green, \`patch-tag.yml\` pushes **$NEXT**, and the release waits for the owner's approval.")
           echo "Opened $url" >> "$GITHUB_STEP_SUMMARY"
           # Merges by itself once the required checks pass, where allowed.
