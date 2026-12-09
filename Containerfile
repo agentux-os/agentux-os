@@ -348,7 +348,8 @@ RUN arch="$(uname -m)" \
     && curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 \
         "https://github.com/agentux-os/agentux-command/releases/download/v${AGENTUX_COMMAND_VERSION}/${name}.tar.gz" \
         -o "/tmp/${name}.tar.gz" \
-    && printf '%s  %s\n' "$sum" "/tmp/${name}.tar.gz" | sha256sum --check --strict \
+    && printf '%s  %s\n' "$sum" "/tmp/${name}.tar.gz" > "/tmp/${name}.sha256" \
+    && sha256sum --check --strict "/tmp/${name}.sha256" \
     && install -d -m 0755 /usr/share/agentux-command \
     && tar -xzf "/tmp/${name}.tar.gz" -C /tmp --no-same-owner "${name}/deploy" \
     && mv "/tmp/${name}/deploy" /usr/share/agentux-command/deploy \
@@ -358,7 +359,7 @@ RUN arch="$(uname -m)" \
     && printf 'ghcr.io/agentux-os/agentux-command@%s\n' "$AGENTUX_COMMAND_IMAGE_DIGEST" \
         > /usr/share/agentux-command/image \
     && printf '%s\n' "$AGENTUX_COMMAND_VERSION" > /usr/share/agentux-command/VERSION \
-    && rm -rf "/tmp/${name}" "/tmp/${name}.tar.gz"
+    && rm -rf "/tmp/${name}" "/tmp/${name}.tar.gz" "/tmp/${name}.sha256"
 
 # agentuxd runs as a user service for every user, like first-login. Fail the
 # build if the packaged unit ever points at a binary that isn't there, or
