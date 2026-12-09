@@ -330,6 +330,37 @@ RUN arch="$(uname -m)" \
         && rm -f "/tmp/$plasma" "/tmp/$plasma.sha256"; \
     fi
 
+# AgentUX Command's server bundle, for the command profile: its Quadlet
+# units, systemd units and operator scripts from the agentux-command release
+# archive (checked against pinned SHA-256 values), and the image it runs,
+# pinned by digest. Nothing runs until `agentux profile apply command`.
+ARG AGENTUX_COMMAND_VERSION=0.3.0
+ARG AGENTUX_COMMAND_X86_64_SHA256=7108bfc27e8cc505787679bf510ca8802043d2762b19d2c44b21fc0e55020322
+ARG AGENTUX_COMMAND_AARCH64_SHA256=d1b077751c63e8aa00875a7df2a151a01599c83c58f750821d9571407b042647
+ARG AGENTUX_COMMAND_IMAGE_DIGEST=sha256:9444aeb45b796dda6ebe2204ffdc3ef4a51335a16f7b47b5561fdf55e386d3a2
+RUN arch="$(uname -m)" \
+    && case "$arch" in \
+        x86_64) sum="$AGENTUX_COMMAND_X86_64_SHA256" ;; \
+        aarch64) sum="$AGENTUX_COMMAND_AARCH64_SHA256" ;; \
+        *) echo "unsupported architecture $arch" >&2; exit 1 ;; \
+    esac \
+    && name="agentux-command-${AGENTUX_COMMAND_VERSION}-${arch}-linux" \
+    && curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 \
+        "https://github.com/agentux-os/agentux-command/releases/download/v${AGENTUX_COMMAND_VERSION}/${name}.tar.gz" \
+        -o "/tmp/${name}.tar.gz" \
+    && printf '%s  %s\n' "$sum" "/tmp/${name}.tar.gz" > "/tmp/${name}.sha256" \
+    && sha256sum --check --strict "/tmp/${name}.sha256" \
+    && install -d -m 0755 /usr/share/agentux-command \
+    && tar -xzf "/tmp/${name}.tar.gz" -C /tmp --no-same-owner "${name}/deploy" \
+    && mv "/tmp/${name}/deploy" /usr/share/agentux-command/deploy \
+    && chmod 0755 /usr/share/agentux-command/deploy/scripts/*.sh \
+    && grep -qx "Image=ghcr.io/agentux-os/agentux-command:${AGENTUX_COMMAND_VERSION}" \
+        /usr/share/agentux-command/deploy/quadlet/agentux-command.container \
+    && printf 'ghcr.io/agentux-os/agentux-command@%s\n' "$AGENTUX_COMMAND_IMAGE_DIGEST" \
+        > /usr/share/agentux-command/image \
+    && printf '%s\n' "$AGENTUX_COMMAND_VERSION" > /usr/share/agentux-command/VERSION \
+    && rm -rf "/tmp/${name}" "/tmp/${name}.tar.gz" "/tmp/${name}.sha256"
+
 # agentuxd runs as a user service for every user, like first-login. Fail the
 # build if the packaged unit ever points at a binary that isn't there, or
 # stops skipping system users (ConditionUser=!@system, packaged since

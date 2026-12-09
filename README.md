@@ -190,12 +190,14 @@ The image is role-neutral. The installer may seed a profile, which the first
 boot applies through `agentux-profile-apply.service`; existing installs can
 change it with `agentux profile apply <profile>`. The profiles are
 `workstation` (node plus desktop), `node` (remote execution), `command`
-(guarded Command server capability), `executive` (Office client), `complete`,
+(the AgentUX Command server), `executive` (Office client), `complete`,
 and `custom`. See the shipped [profile guide](files/usr/share/agentux/profiles/README.md).
 
-The Command profile never layers PostgreSQL, NATS or object storage
-into the immutable host. It requires explicit image/configuration and leaves
-the future Quadlet bundle under the Command product's ownership.
+The Command profile never layers PostgreSQL, NATS or object storage into the
+immutable host. They run as containers from AgentUX Command's own Quadlet
+bundle. The image carries that bundle for a pinned Command release, and the
+profile installs and starts it once the operator has provided its
+configuration and secrets.
 
 ## Install
 

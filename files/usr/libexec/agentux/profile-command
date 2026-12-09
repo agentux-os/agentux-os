@@ -1,25 +1,77 @@
 #!/usr/bin/bash
+# Applies the command profile: AgentUX Command's server bundle, shipped in the
+# image under /usr/share/agentux-command (agentux-command's deploy/ for the
+# pinned release), installed as Quadlet units, started and checked ready.
+#
+# Nothing is written until the configuration and secrets it needs are in
+# place. Applying again only rewrites the bundle's own units. Data, the
+# operator's drop-ins and the opt-in parts (backups, egress rules) are never
+# touched.
 set -euo pipefail
 
-image="${AGENTUX_COMMAND_IMAGE:-}"
-# The file agentux-command's Quadlet reads (EnvironmentFile=); the directory
-# is created here so the operator has a place for it, readable by root only.
-config="${AGENTUX_COMMAND_CONFIG:-/var/lib/agentux/command/command.env}"
+# AGENTUX_COMMAND_ROOT moves every path under a directory, for tests only.
+root="${AGENTUX_COMMAND_ROOT:-}"
+bundle="$root/usr/share/agentux-command"
+state="$root/var/lib/agentux/command"
+# The file agentux-command's Quadlet reads (EnvironmentFile=).
+config="$state/command.env"
+units="$root/etc/containers/systemd/agentux-command"
+ready_url="${AGENTUX_COMMAND_READY_URL:-http://127.0.0.1:8080/readyz}"
+ready_timeout="${AGENTUX_COMMAND_READY_TIMEOUT:-300}"
+# The bundle network's fixed range (agentux-command 0.3.0 and later).
+subnet="10.89.42.0/24"
+secrets=(agentux-command-postgres-password agentux-command-minio-root-user agentux-command-minio-root-password)
 
-if [[ -z "$image" ]]; then
-    echo "agentux: Command profile requires AGENTUX_COMMAND_IMAGE" >&2
+die() {
+    echo "agentux: Command profile: $*" >&2
     exit 1
+}
+
+[[ -d "$bundle/deploy/quadlet" && -r "$bundle/image" ]] \
+    || die "this image has no Command server bundle ($bundle)"
+image="${AGENTUX_COMMAND_IMAGE:-$(<"$bundle/image")}"
+[[ "$image" =~ ^[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+(@sha256:[0-9a-f]{64}|:[A-Za-z0-9._-]+)$ ]] \
+    || die "invalid image reference: $image"
+
+# What the operator provides: the configuration and the secrets.
+install -d -m 0700 "$state"
+[[ -r "$config" ]] \
+    || die "requires configuration: $config (start from $bundle/deploy/config/command.env.example)"
+if grep -Eq '^[A-Z0-9_]+=.*(replace-with|example\.invalid)' "$config"; then
+    die "$config still has placeholder values (replace-with-…, example.invalid)"
 fi
-install -d -m 0700 /var/lib/agentux/command
-if [[ ! -r "$config" ]]; then
-    echo "agentux: Command profile requires configuration: $config (start from agentux-command's deploy/config/command.env.example)" >&2
-    exit 1
+for secret in "${secrets[@]}"; do
+    podman secret inspect "$secret" >/dev/null 2>&1 \
+        || die "requires the Podman secret $secret (see $bundle/deploy/README.md)"
+done
+# Podman keeps an existing network as it is: one from before the fixed range
+# would keep Command off its address.
+if podman network exists agentux-command; then
+    current="$(podman network inspect agentux-command --format '{{range .Subnets}}{{.Subnet}} {{end}}')"
+    [[ " $current " == *" $subnet "* ]] \
+        || die "the agentux-command network has no fixed range $subnet yet: stop the bundle, run 'podman network rm agentux-command' (data is kept in volumes) and apply again"
 fi
 
-# The actual Command Quadlet bundle is owned by agentux-command. This guard
-# establishes the OS boundary without shipping a service that has no image,
-# migrations, health checks or backup policy yet.
-install -d -m 0755 /etc/containers/systemd/agentux-command
-printf '%s\n' "$image" >/etc/containers/systemd/agentux-command/image
-printf '%s\n' "$config" >/etc/containers/systemd/agentux-command/config
-echo "agentux: Command configuration accepted; service bundle is not enabled by this OS release" >&2
+# The image first, so a registry problem is reported here and not as a
+# start timeout.
+podman pull --quiet "$image" >/dev/null || die "cannot pull $image"
+
+# The bundle's units, and the image pinned by a drop-in of ours. Drop-ins
+# the operator adds with a higher number win over it.
+install -d -m 0755 "$units" "$units/agentux-command.container.d"
+rm -f "$units/image" "$units/config" # markers from earlier OS releases
+for unit in "$bundle"/deploy/quadlet/*; do
+    install -m 0644 "$unit" "$units/"
+done
+printf '[Container]\nImage=%s\n' "$image" >"$units/agentux-command.container.d/10-agentux-profile.conf"
+
+systemctl daemon-reload
+systemctl start agentux-command.service \
+    || die "agentux-command did not start; see 'journalctl -u agentux-command -u agentux-command-postgres'"
+
+until curl --fail --silent --max-time 5 "$ready_url" >/dev/null 2>&1; do
+    ((SECONDS < ready_timeout)) \
+        || die "Command did not become ready within ${ready_timeout}s at $ready_url; see 'journalctl -u agentux-command -u agentux-command-postgres'"
+    sleep 5
+done
+echo "agentux: Command $(<"$bundle/VERSION") is running and ready ($image)"
