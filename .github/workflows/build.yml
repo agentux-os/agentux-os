@@ -174,7 +174,20 @@ jobs:
             -v ./tests:/tests:ro -v "$RUNNER_TEMP/smoke:/out" agentux:ci /tests/smoke.sh
 
       - name: Installation profile contract
-        run: podman run --rm -v "$PWD:/src:ro" agentux:ci /src/tests/profile.sh
+        run: |
+          podman run --rm -v "$PWD:/src:ro" agentux:ci /src/tests/profile.sh
+          podman run --rm -v "$PWD:/src:ro" agentux:ci /src/tests/profile-command.sh
+          # The image carries the Command bundle the profile installs, its
+          # image pinned by digest at the version the Containerfile names.
+          podman run --rm agentux:ci bash -c '
+            set -euo pipefail
+            b=/usr/share/agentux-command
+            grep -Eqx "ghcr.io/agentux-os/agentux-command@sha256:[0-9a-f]{64}" "$b/image"
+            for unit in agentux-command.container agentux-command.network agentux-command-postgres.container; do
+              test -f "$b/deploy/quadlet/$unit"
+            done
+            test -x "$b/deploy/scripts/egress.sh"
+            grep -qx "Image=ghcr.io/agentux-os/agentux-command:$(cat "$b/VERSION")" "$b/deploy/quadlet/agentux-command.container"'
 
       - name: Verify tested image identity
         run: |
