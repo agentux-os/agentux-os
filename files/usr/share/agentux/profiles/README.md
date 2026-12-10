@@ -42,13 +42,19 @@ provided:
 1. **The configuration** in `/var/lib/agentux/command/command.env`. Start
    from `deploy/config/command.env.example` and replace every placeholder
    (`replace-with-…`, `example.invalid`). The profile creates the directory.
-2. **The three Podman secrets** that the Quadlet units name:
+2. **The Podman secrets** that the bundle's Quadlet units name (`Secret=`);
+   the profile reads the list from the bundle and names any that is missing.
+   Once the object store is gone (the first Command release after 0.4.1),
+   that is only the PostgreSQL password:
 
    ```sh
    printf '%s' "$POSTGRES_PASSWORD" | sudo podman secret create agentux-command-postgres-password -
-   printf '%s' "$MINIO_ROOT_USER" | sudo podman secret create agentux-command-minio-root-user -
-   printf '%s' "$MINIO_ROOT_PASSWORD" | sudo podman secret create agentux-command-minio-root-password -
    ```
+
+   Up to 0.4.1 the bundle also has an object store, and the profile asks for
+   its two MinIO secrets, `agentux-command-minio-root-user` and
+   `agentux-command-minio-root-password`
+   ([agentux-command#118](https://github.com/agentux-os/agentux-command/issues/118)).
 
 **Applying:**
 
@@ -58,7 +64,9 @@ sudo agentux profile apply command
 
 The profile:
 1. pulls the pinned image;
-2. installs the bundle's units in `/etc/containers/systemd/agentux-command/`;
+2. installs the bundle's units in `/etc/containers/systemd/agentux-command/`,
+   and stops and removes those an earlier bundle had and this one does not
+   (their volumes and secrets stay);
 3. pins the image in a drop-in of its own,
    `agentux-command.container.d/10-agentux-profile.conf`;
 4. starts Command, which starts PostgreSQL;
