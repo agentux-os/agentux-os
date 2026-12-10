@@ -63,7 +63,8 @@ bundle="$tmp/root/usr/share/agentux-command"
 mkdir -p "$bundle/deploy/quadlet" "$bundle/deploy/config"
 printf '[Container]\nImage=ghcr.io/agentux-os/agentux-command:0.3.0\nIP=10.89.42.10\n' >"$bundle/deploy/quadlet/agentux-command.container"
 printf '[Network]\nSubnet=10.89.42.0/24\n' >"$bundle/deploy/quadlet/agentux-command.network"
-printf '[Container]\nImage=docker.io/library/postgres:16\n' >"$bundle/deploy/quadlet/agentux-command-postgres.container"
+printf '[Container]\nImage=docker.io/library/postgres:16\nSecret=agentux-command-postgres-password,type=env,target=POSTGRES_PASSWORD\n' >"$bundle/deploy/quadlet/agentux-command-postgres.container"
+printf '[Container]\nImage=docker.io/library/nats:2.10\nSecret=agentux-command-nats-token,target=nats-token\n' >"$bundle/deploy/quadlet/agentux-command-nats.container"
 digest="ghcr.io/agentux-os/agentux-command@sha256:$(printf '9%.0s' {1..64})"
 printf '%s\n' "$digest" >"$bundle/image"
 printf '0.3.0\n' >"$bundle/VERSION"
@@ -80,11 +81,11 @@ if apply; then fail "applied with placeholders"; fi
 grep -q 'placeholder' "$tmp/err" || fail "$(cat "$tmp/err")"
 printf 'AGENTUX_COMMAND_PUBLIC_URL=https://command.acme.test\n' >"$config"
 
-# A missing secret: refused, named.
-touch "$FAKE_SECRETS/agentux-command-postgres-password" "$FAKE_SECRETS/agentux-command-minio-root-user"
+# A missing secret, of those the bundle's units name: refused, named.
+touch "$FAKE_SECRETS/agentux-command-postgres-password"
 if apply; then fail "applied without every secret"; fi
-grep -q 'agentux-command-minio-root-password' "$tmp/err" || fail "$(cat "$tmp/err")"
-touch "$FAKE_SECRETS/agentux-command-minio-root-password"
+grep -q 'agentux-command-nats-token' "$tmp/err" || fail "$(cat "$tmp/err")"
+touch "$FAKE_SECRETS/agentux-command-nats-token"
 
 # A network from before the fixed range: reported, never removed.
 printf '10.89.0.0/24 \n' >"$FAKE_NETWORK"
@@ -105,6 +106,9 @@ grep -q 'did not become ready' "$tmp/err" || fail "$(cat "$tmp/err")"
 touch "$FAKE_READY" "$units/image" "$units/config"
 mkdir -p "$units/agentux-command.container.d"
 printf '[Container]\nEnvironment=X=1\n' >"$units/agentux-command.container.d/50-operator.conf"
+# Units an earlier bundle had (the object store, up to Command 0.4.1).
+printf '[Container]\nImage=quay.io/minio/minio:latest\n' >"$units/agentux-command-object-store.container"
+printf '[Volume]\n' >"$units/agentux-command-object-store.volume"
 apply >"$tmp/out" || fail "a complete setup failed: $(cat "$tmp/err")"
 grep -q 'is running and ready' "$tmp/out" || fail "$(cat "$tmp/out")"
 for unit in agentux-command.container agentux-command.network agentux-command-postgres.container; do
@@ -113,6 +117,9 @@ done
 grep -qx "Image=$digest" "$units/agentux-command.container.d/10-agentux-profile.conf" || fail "image not pinned by digest"
 [[ -e "$units/agentux-command.container.d/50-operator.conf" ]] || fail "the operator's drop-in was removed"
 [[ ! -e "$units/image" && ! -e "$units/config" ]] || fail "old markers left in the Quadlet directory"
+[[ ! -e "$units/agentux-command-object-store.container" && ! -e "$units/agentux-command-object-store.volume" ]] \
+    || fail "units the bundle no longer has were left"
+grep -q '^systemctl stop agentux-command-object-store.service' "$FAKE_LOG" || fail "a dropped container was not stopped"
 grep -q "^podman pull --quiet $digest" "$FAKE_LOG" || fail "the pinned image was not pulled first"
 grep -q '^systemctl daemon-reload' "$FAKE_LOG" || fail "no daemon-reload"
 pull=$(grep -n 'podman pull' "$FAKE_LOG" | cut -d: -f1)

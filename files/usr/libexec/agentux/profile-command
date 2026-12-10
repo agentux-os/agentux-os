@@ -20,7 +20,6 @@ ready_url="${AGENTUX_COMMAND_READY_URL:-http://127.0.0.1:8080/readyz}"
 ready_timeout="${AGENTUX_COMMAND_READY_TIMEOUT:-300}"
 # The bundle network's fixed range (agentux-command 0.3.0 and later).
 subnet="10.89.42.0/24"
-secrets=(agentux-command-postgres-password agentux-command-minio-root-user agentux-command-minio-root-password)
 
 die() {
     echo "agentux: Command profile: $*" >&2
@@ -40,6 +39,9 @@ install -d -m 0700 "$state"
 if grep -Eq '^[A-Z0-9_]+=.*(replace-with|example\.invalid)' "$config"; then
     die "$config still has placeholder values (replace-with-…, example.invalid)"
 fi
+# The secrets the bundle's units name (Secret=NAME,...), so a release that
+# adds or drops one needs no change here.
+mapfile -t secrets < <(sed -n 's/^Secret=\([^,[:space:]]*\).*/\1/p' "$bundle"/deploy/quadlet/*.container | sort -u)
 for secret in "${secrets[@]}"; do
     podman secret inspect "$secret" >/dev/null 2>&1 \
         || die "requires the Podman secret $secret (see $bundle/deploy/README.md)"
@@ -60,6 +62,15 @@ podman pull --quiet "$image" >/dev/null || die "cannot pull $image"
 # the operator adds with a higher number win over it.
 install -d -m 0755 "$units" "$units/agentux-command.container.d"
 rm -f "$units/image" "$units/config" # markers from earlier OS releases
+# A unit an earlier bundle had and this one does not is stopped and removed
+# (its volume and secrets are the operator's and stay).
+for unit in "$units"/agentux-command*.container "$units"/agentux-command*.volume "$units"/agentux-command*.network; do
+    [[ -f "$unit" && ! -e "$bundle/deploy/quadlet/${unit##*/}" ]] || continue
+    if [[ "$unit" == *.container ]]; then
+        systemctl stop "$(basename "$unit" .container).service" || true
+    fi
+    rm -f "$unit"
+done
 for unit in "$bundle"/deploy/quadlet/*; do
     install -m 0644 "$unit" "$units/"
 done
