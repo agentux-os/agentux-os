@@ -66,7 +66,9 @@ rm -f "$units/image" "$units/config" # markers from earlier OS releases
 # (its volume and secrets are the operator's and stay).
 for unit in "$units"/agentux-command*.container "$units"/agentux-command*.volume "$units"/agentux-command*.network; do
     [[ -f "$unit" && ! -e "$bundle/deploy/quadlet/${unit##*/}" ]] || continue
-    [[ "$unit" == *.container ]] && systemctl stop "$(basename "$unit" .container).service" || true
+    if [[ "$unit" == *.container ]]; then
+        systemctl stop "$(basename "$unit" .container).service" || true
+    fi
     rm -f "$unit"
 done
 for unit in "$bundle"/deploy/quadlet/*; do
