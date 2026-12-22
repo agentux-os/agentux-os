@@ -334,10 +334,10 @@ RUN arch="$(uname -m)" \
 # units, systemd units and operator scripts from the agentux-command release
 # archive (checked against pinned SHA-256 values), and the image it runs,
 # pinned by digest. Nothing runs until `agentux profile apply command`.
-ARG AGENTUX_COMMAND_VERSION=0.4.1
-ARG AGENTUX_COMMAND_X86_64_SHA256=053291cd222badf9802fcf39a8bc6cd7b56aaae2a0c6f1fbffe350a6d119ff37
-ARG AGENTUX_COMMAND_AARCH64_SHA256=3d90517deeb6a56deac83f0f0a26f68948d7273aba9ac3973fa9034cc3a1e6a4
-ARG AGENTUX_COMMAND_IMAGE_DIGEST=sha256:52adae6b0fdf5c73e9b1af8edf12d7fe0ab2ad5368fc5a31384b5f1203c4d3a0
+ARG AGENTUX_COMMAND_VERSION=0.4.3
+ARG AGENTUX_COMMAND_X86_64_SHA256=401823fceb7aa7e2947b4c14c7404f04c84cd005854f11dd4e827998f227f4a5
+ARG AGENTUX_COMMAND_AARCH64_SHA256=b2a07a17693e0ae1afe37e87f0589a6b1b77dd4b989656d30230782f622a6356
+ARG AGENTUX_COMMAND_IMAGE_DIGEST=sha256:cc122b9d3d7934b79163fddeac76437706e4c46cbcdb0203edced896d406e8ba
 RUN arch="$(uname -m)" \
     && case "$arch" in \
         x86_64) sum="$AGENTUX_COMMAND_X86_64_SHA256" ;; \
