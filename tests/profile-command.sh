@@ -59,6 +59,8 @@ cat >"$tmp/bin/sleep" <<'MOCK'
 exec /usr/bin/sleep 1
 MOCK
 chmod +x "$tmp/bin/"*
+host_policy="$tmp/root/etc/agentux/node-policy.yaml"
+nodes="$tmp/root/var/lib/agentux/nodes"
 
 fail() {
     echo "profile-command test: $*" >&2
@@ -173,7 +175,8 @@ mkdir -p "$bundle/deploy/nodes/quadlet"
 printf '[Network]\nSubnet=10.89.43.0/24\n' >"$bundle/deploy/nodes/quadlet/agentux-nodes.network"
 printf '[Container]\nUser=10002:10002\n' >"$bundle/deploy/nodes/quadlet/agentux-node@.container"
 printf '[Container]\nNetwork=agentux-nodes.network\n' >"$bundle/deploy/nodes/quadlet/agentux-command-nodes.conf.example"
-printf 'agents:\n  isolation: required\n' >"$bundle/deploy/nodes/node-policy.yaml"
+printf 'commands:\n  run.start: allow\nagents:\n  isolation: required\n' >"$bundle/deploy/nodes/node-policy.yaml"
+printf 'AGENTUX_COMMAND_URL=https://command.example.invalid:8080\n' >"$bundle/deploy/nodes/node.env.example"
 
 # autonomous-containers without TLS or https:// NODE_URL: refused.
 printf 'AGENTUX_COMMAND_PUBLIC_URL=https://command.acme.test\n' >"$config"
@@ -189,22 +192,38 @@ grep -q 'podman network rm agentux-nodes' "$tmp/err" || fail "$(cat "$tmp/err")"
 if grep -q 'podman network rm' "$FAKE_LOG"; then fail "agentux-nodes network was removed"; fi
 printf '10.89.43.0/24 \n' >"$FAKE_NODES_NETWORK"
 
-# autonomous-containers with TLS (single-host dual-home): installs node units, drop-in, default policy.
+# autonomous-containers with TLS (single-host dual-home): installs node units, drop-in, the nodes' policy and settings.
+: >"$FAKE_LOG"
 apply --fleet-mode autonomous-containers >"$tmp/out" || fail "autonomous-containers apply failed: $(cat "$tmp/err")"
 grep -q 'fleet mode: autonomous-containers' "$tmp/out" || fail "$(cat "$tmp/out")"
 grep -q 'provision-node.sh' "$tmp/out" || fail "missing provision-node.sh hint: $(cat "$tmp/out")"
 cmp -s "$bundle/deploy/nodes/quadlet/agentux-nodes.network" "$units/agentux-nodes.network" || fail "agentux-nodes.network not installed"
 cmp -s "$bundle/deploy/nodes/quadlet/agentux-node@.container" "$units/agentux-node@.container" || fail "agentux-node@.container not installed"
 cmp -s "$bundle/deploy/nodes/quadlet/agentux-command-nodes.conf.example" "$units/agentux-command.container.d/20-agentux-nodes-network.conf" || fail "dual-home drop-in not installed"
-cmp -s "$bundle/deploy/nodes/node-policy.yaml" "$tmp/root/etc/agentux/node-policy.yaml" || fail "default node-policy.yaml not installed"
+cmp -s "$bundle/deploy/nodes/node-policy.yaml" "$nodes/node-policy.yaml" || fail "the nodes' policy not installed"
+cmp -s "$bundle/deploy/nodes/node.env.example" "$nodes/node.env" || fail "the nodes' settings not installed"
+[[ "$(stat -c %a "$nodes/node.env")" == 600 ]] || fail "node.env is readable by others"
+# It allows run.start without asking: never the host's own policy.
+[[ ! -e "$host_policy" ]] || fail "the nodes' policy was installed as the host's"
+grep -q '^systemctl restart agentux-command.service' "$FAKE_LOG" || fail "a running Command was not restarted on the nodes network"
 [[ "$(cat "$tmp/root/var/lib/agentux/command/fleet-mode")" == "autonomous-containers" ]] || fail "fleet-mode not recorded"
 
-# Operator edits to node-policy.yaml are preserved on re-apply.
-printf '# operator custom policy\nagents:\n  isolation: required\n' >"$tmp/root/etc/agentux/node-policy.yaml"
+# Operator edits are preserved on re-apply, which restarts nothing.
+printf '# operator custom policy\nagents:\n  isolation: required\n' >"$nodes/node-policy.yaml"
+printf 'AGENTUX_COMMAND_URL=https://command.acme.test:8080\n' >"$nodes/node.env"
+printf '# host policy\n' >"$host_policy"
+: >"$FAKE_LOG"
 before_nodes="$(find "$units" -type f -exec sha256sum {} + | sort)"
 apply --fleet-mode autonomous-containers >/dev/null || fail "autonomous-containers second apply failed: $(cat "$tmp/err")"
 [[ "$before_nodes" == "$(find "$units" -type f -exec sha256sum {} + | sort)" ]] || fail "second autonomous-containers apply changed units"
-grep -q 'operator custom policy' "$tmp/root/etc/agentux/node-policy.yaml" || fail "node-policy.yaml was overwritten"
+grep -q 'operator custom policy' "$nodes/node-policy.yaml" || fail "the nodes' policy was overwritten"
+grep -q 'command.acme.test' "$nodes/node.env" || fail "node.env was overwritten"
+[[ "$(<"$host_policy")" == '# host policy' ]] || fail "the host's policy was changed"
+if grep -q '^systemctl restart' "$FAKE_LOG"; then fail "an unchanged Command was restarted"; fi
+
+# Applying without a mode keeps the one applied last.
+apply >"$tmp/out" || fail "apply without a mode failed: $(cat "$tmp/err")"
+grep -q 'fleet mode: autonomous-containers' "$tmp/out" || fail "the applied mode was forgotten: $(cat "$tmp/out")"
 
 # hybrid mode with external AGENTUX_COMMAND_NODE_URL: omits/removes dual-home drop-in.
 printf 'AGENTUX_COMMAND_PUBLIC_URL=https://command.acme.test\nAGENTUX_COMMAND_NODE_URL=https://nodes.acme.test\n' >"$config"
@@ -213,5 +232,27 @@ grep -q 'fleet mode: hybrid' "$tmp/out" || fail "$(cat "$tmp/out")"
 [[ -e "$units/agentux-nodes.network" && -e "$units/agentux-node@.container" ]] || fail "node units missing in hybrid mode"
 [[ ! -e "$units/agentux-command.container.d/20-agentux-nodes-network.conf" ]] || fail "dual-home drop-in must be removed when AGENTUX_COMMAND_NODE_URL is set"
 [[ "$(cat "$tmp/root/var/lib/agentux/command/fleet-mode")" == "hybrid" ]] || fail "fleet-mode not recorded as hybrid"
+
+# Back to workstations from a dual-home setup: the node units go, Command
+# leaves the nodes network, and what the operator owns stays.
+printf 'AGENTUX_COMMAND_PUBLIC_URL=https://command.acme.test\nAGENTUX_COMMAND_TLS_CERT_FILE=/etc/agentux/tls/cert.pem\nAGENTUX_COMMAND_TLS_KEY_FILE=/etc/agentux/tls/key.pem\n' >"$config"
+apply --fleet-mode hybrid >/dev/null || fail "dual-home hybrid apply failed: $(cat "$tmp/err")"
+[[ -e "$units/agentux-command.container.d/20-agentux-nodes-network.conf" ]] || fail "dual-home drop-in missing in hybrid mode"
+: >"$FAKE_LOG"
+apply --fleet-mode workstations >"$tmp/out" || fail "back to workstations failed: $(cat "$tmp/err")"
+for left in agentux-command.container.d/20-agentux-nodes-network.conf agentux-nodes.network agentux-node@.container; do
+    [[ ! -e "$units/$left" ]] || fail "$left left in workstations mode"
+done
+[[ -e "$units/agentux-command.container.d/50-operator.conf" ]] || fail "the operator's drop-in was removed"
+grep -q 'operator custom policy' "$nodes/node-policy.yaml" || fail "the nodes' policy was removed"
+[[ "$(<"$host_policy")" == '# host policy' ]] || fail "the host's policy was changed"
+grep -qF 'systemctl stop agentux-node@*.service' "$FAKE_LOG" || fail "the nodes were not stopped"
+grep -q '^systemctl restart agentux-command.service' "$FAKE_LOG" || fail "Command was left on the nodes network"
+[[ "$(cat "$tmp/root/var/lib/agentux/command/fleet-mode")" == "workstations" ]] || fail "fleet-mode not recorded as workstations"
+
+# A mode nobody could have applied is refused, not taken for the default.
+echo nonsense >"$tmp/root/var/lib/agentux/command/fleet-mode"
+if apply; then fail "accepted an invalid saved mode"; fi
+grep -q "invalid fleet mode 'nonsense'" "$tmp/err" || fail "$(cat "$tmp/err")"
 
 echo "profile-command tests passed"
