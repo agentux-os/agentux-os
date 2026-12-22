@@ -18,6 +18,9 @@ state="$root/var/lib/agentux/command"
 # The file agentux-command's Quadlet reads (EnvironmentFile=).
 config="$state/command.env"
 units="$root/etc/containers/systemd/agentux-command"
+# What the node containers mount: their policy and settings. The host's own
+# policy, /etc/agentux/node-policy.yaml, is never this profile's to write.
+nodes_state="$root/var/lib/agentux/nodes"
 ready_timeout="${AGENTUX_COMMAND_READY_TIMEOUT:-300}"
 # The bundle network's fixed range (agentux-command 0.3.0 and later).
 subnet="10.89.42.0/24"
@@ -42,6 +45,12 @@ env_value() {
     local key="$1"
     [[ -r "$config" ]] || return 0
     sed -n "s/^${key}=//p" "$config" | tail -n 1 | sed -e "s/^\"//; s/\"\$//; s/^'//; s/'\$//"
+}
+
+# What the Command container runs from, to tell whether applying changed it.
+command_unit() {
+    find "$units/agentux-command.container" "$units/agentux-command.container.d" \
+        -type f -exec sha256sum {} + 2>/dev/null | sort
 }
 
 # Parses optional CLI arguments.
@@ -86,7 +95,8 @@ if grep -Eq '^[A-Z0-9_]+=.*(replace-with|example\.invalid)' "$config"; then
     die "$config still has placeholder values (replace-with-…, example.invalid)"
 fi
 
-# Precedence: CLI flag > env var > command.env > default (workstations).
+# Precedence: CLI flag > env var > command.env > the mode applied last >
+# default (workstations).
 config_fleet_mode="$(env_value AGENTUX_COMMAND_FLEET_MODE)"
 if [[ -n "$cli_fleet_mode" ]]; then
     fleet_mode="$cli_fleet_mode"
@@ -94,11 +104,13 @@ elif [[ -n "${AGENTUX_COMMAND_FLEET_MODE:-}" ]]; then
     fleet_mode="$AGENTUX_COMMAND_FLEET_MODE"
 elif [[ -n "$config_fleet_mode" ]]; then
     fleet_mode="$config_fleet_mode"
+elif [[ -s "$state/fleet-mode" ]]; then
+    fleet_mode="$(<"$state/fleet-mode")"
 else
     fleet_mode="workstations"
 fi
 valid_fleet_mode "$fleet_mode" \
-    || die "invalid AGENTUX_COMMAND_FLEET_MODE '$fleet_mode' in $config (expected workstations, autonomous-containers, or hybrid)"
+    || die "invalid fleet mode '$fleet_mode' in $config or $state/fleet-mode (expected workstations, autonomous-containers, or hybrid)"
 
 tls_cert="$(env_value AGENTUX_COMMAND_TLS_CERT_FILE)"
 tls_key="$(env_value AGENTUX_COMMAND_TLS_KEY_FILE)"
@@ -154,6 +166,10 @@ if [[ "$fleet_mode" == "autonomous-containers" || "$fleet_mode" == "hybrid" ]]; 
         [[ -r "$nodes_quadlet/$req" ]] \
             || die "fleet mode '$fleet_mode' requires $nodes_quadlet/$req in the Command bundle"
     done
+    for req in node-policy.yaml node.env.example; do
+        [[ -r "$bundle/deploy/nodes/$req" ]] \
+            || die "fleet mode '$fleet_mode' requires $bundle/deploy/nodes/$req in the Command bundle"
+    done
     if [[ "$tls_enabled" -ne 1 && "$node_url" != https://* ]]; then
         die "fleet mode '$fleet_mode' requires TLS for autonomous nodes: set AGENTUX_COMMAND_TLS_CERT_FILE and AGENTUX_COMMAND_TLS_KEY_FILE, or AGENTUX_COMMAND_NODE_URL=https://... in $config"
     fi
@@ -170,6 +186,7 @@ podman pull --quiet "$image" >/dev/null || die "cannot pull $image"
 
 # The bundle's units, and the image pinned by a drop-in of ours. Drop-ins
 # the operator adds with a higher number win over it.
+command_unit_before="$(command_unit || true)"
 install -d -m 0755 "$units" "$units/agentux-command.container.d"
 rm -f "$units/image" "$units/config" # markers from earlier OS releases
 # A unit an earlier bundle had and this one does not is stopped and removed
@@ -187,23 +204,37 @@ done
 printf '[Container]\nImage=%s\n' "$image" >"$units/agentux-command.container.d/10-agentux-profile.conf"
 
 # Opt-in autonomous container node units (kept separate from deploy/quadlet/).
+nodes_dropin="$units/agentux-command.container.d/20-agentux-nodes-network.conf"
 if [[ "$fleet_mode" == "autonomous-containers" || "$fleet_mode" == "hybrid" ]]; then
     install -m 0644 "$bundle/deploy/nodes/quadlet/agentux-nodes.network" "$units/"
     install -m 0644 "$bundle/deploy/nodes/quadlet/agentux-node@.container" "$units/"
-    nodes_dropin="$units/agentux-command.container.d/20-agentux-nodes-network.conf"
     if [[ -z "$node_url" ]]; then
         install -m 0644 "$bundle/deploy/nodes/quadlet/agentux-command-nodes.conf.example" "$nodes_dropin"
     else
         rm -f "$nodes_dropin"
     fi
-    if [[ -r "$bundle/deploy/nodes/node-policy.yaml" && ! -e "$root/etc/agentux/node-policy.yaml" ]]; then
-        install -d -m 0755 "$root/etc/agentux"
-        install -m 0644 "$bundle/deploy/nodes/node-policy.yaml" "$root/etc/agentux/node-policy.yaml"
+    # The operator's once there: never overwritten or removed.
+    install -d -m 0755 "$nodes_state"
+    [[ -e "$nodes_state/node-policy.yaml" ]] \
+        || install -m 0644 "$bundle/deploy/nodes/node-policy.yaml" "$nodes_state/node-policy.yaml"
+    [[ -e "$nodes_state/node.env" ]] \
+        || install -m 0600 "$bundle/deploy/nodes/node.env.example" "$nodes_state/node.env"
+else
+    # Back to workstations: what another mode installed goes. The nodes'
+    # volumes, secrets, policy and settings are the operator's and stay.
+    if [[ -e "$units/agentux-node@.container" ]]; then
+        systemctl stop 'agentux-node@*.service' || true
     fi
+    rm -f "$nodes_dropin" "$units/agentux-node@.container" "$units/agentux-nodes.network"
 fi
 
 systemctl daemon-reload
-systemctl start agentux-command.service \
+# `start` leaves a running Command on its old unit.
+action=start
+if [[ -n "$command_unit_before" && "$command_unit_before" != "$(command_unit)" ]]; then
+    action=restart
+fi
+systemctl "$action" agentux-command.service \
     || die "agentux-command did not start; see 'journalctl -u agentux-command -u agentux-command-postgres'"
 
 until curl "${curl_args[@]}" "$ready_url" >/dev/null 2>&1; do
@@ -217,5 +248,5 @@ chmod 0600 "$state/fleet-mode"
 
 echo "agentux: Command $(<"$bundle/VERSION") is running and ready ($image, fleet mode: $fleet_mode)"
 if [[ "$fleet_mode" == "autonomous-containers" || "$fleet_mode" == "hybrid" ]]; then
-    echo "agentux: Autonomous node units installed. Provision workers with $bundle/deploy/nodes/provision-node.sh and configure host egress rules before production use (ADR 0024 / ADR 0032)."
+    echo "agentux: Autonomous node units installed. Set AGENTUX_COMMAND_URL and the rest of $nodes_state/node.env, provision workers with $bundle/deploy/nodes/provision-node.sh and configure host egress rules before production use (ADR 0024 / ADR 0032)."
 fi

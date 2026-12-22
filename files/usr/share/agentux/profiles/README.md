@@ -89,9 +89,12 @@ accept `--fleet-mode {workstations|autonomous-containers|hybrid}` (or
 - `workstations` (default) — installs only `deploy/quadlet/` for
   human-operated workstations.
 - `autonomous-containers` — additionally installs `agentux-nodes.network`,
-  `agentux-node@.container`, the default `/etc/agentux/node-policy.yaml` (if
-  absent), and `agentux-command.container.d/20-agentux-nodes-network.conf`
-  (when `AGENTUX_COMMAND_NODE_URL` is empty for single-host dual-home mode).
+  `agentux-node@.container`, and
+  `agentux-command.container.d/20-agentux-nodes-network.conf` (when
+  `AGENTUX_COMMAND_NODE_URL` is empty for single-host dual-home mode). If they
+  are absent, it also creates the nodes' `node-policy.yaml` and `node.env` in
+  `/var/lib/agentux/nodes/`; edit `node.env` before provisioning nodes. The
+  host's own `/etc/agentux/node-policy.yaml` is never touched.
   Requires TLS (`AGENTUX_COMMAND_TLS_CERT_FILE`/`_KEY_FILE` or
   `AGENTUX_COMMAND_NODE_URL=https://...`) and a Command bundle carrying
   `deploy/nodes/`.
@@ -103,7 +106,11 @@ sudo agentux profile apply command --fleet-mode hybrid
 ```
 
 The selected mode is saved in `/var/lib/agentux/command/fleet-mode` and
-recorded in `/var/lib/agentux/profile.json`.
+recorded in `/var/lib/agentux/profile.json`. Applying again without a mode
+keeps it. Going back to `workstations` stops the node containers on this
+machine, removes their units and takes Command off their network; their
+volumes, secrets, policy and `node.env` stay. Command restarts when its unit
+changed.
 
 If something is missing, it names it and changes nothing.
 
