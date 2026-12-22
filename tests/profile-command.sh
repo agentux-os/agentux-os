@@ -14,7 +14,9 @@ export AGENTUX_COMMAND_READY_TIMEOUT=2
 export FAKE_LOG="$tmp/calls.log"
 export FAKE_SECRETS="$tmp/secrets"
 export FAKE_NETWORK="$tmp/network"
+export FAKE_NODES_NETWORK="$tmp/nodes-network"
 export FAKE_READY="$tmp/ready"
+export FAKE_CURL_ARGS="$tmp/curl-args.log"
 export PATH="$tmp/bin:$PATH"
 mkdir -p "$tmp/bin" "$FAKE_SECRETS"
 
@@ -23,8 +25,20 @@ cat >"$tmp/bin/podman" <<'MOCK'
 echo "podman $*" >>"$FAKE_LOG"
 case "$1 $2" in
     "secret inspect") [[ -e "$FAKE_SECRETS/$3" ]] ;;
-    "network exists") [[ -e "$FAKE_NETWORK" ]] ;;
-    "network inspect") cat "$FAKE_NETWORK" ;;
+    "network exists")
+        if [[ "$3" == "agentux-nodes" ]]; then
+            [[ -e "$FAKE_NODES_NETWORK" ]]
+        else
+            [[ -e "$FAKE_NETWORK" ]]
+        fi
+        ;;
+    "network inspect")
+        if [[ "$3" == "agentux-nodes" ]]; then
+            cat "$FAKE_NODES_NETWORK"
+        else
+            cat "$FAKE_NETWORK"
+        fi
+        ;;
     "pull --quiet") echo "sha256:abc" ;;
     *) echo "unexpected podman $*" >&2; exit 2 ;;
 esac
@@ -36,6 +50,7 @@ MOCK
 cat >"$tmp/bin/curl" <<'MOCK'
 #!/usr/bin/env bash
 echo "curl ${*: -1}" >>"$FAKE_LOG"
+echo "curl $*" >>"$FAKE_CURL_ARGS"
 [[ -e "$FAKE_READY" ]]
 MOCK
 cat >"$tmp/bin/sleep" <<'MOCK'
@@ -50,7 +65,7 @@ fail() {
     exit 1
 }
 apply() {
-    bash "$script" 2>"$tmp/err"
+    bash "$script" "$@" 2>"$tmp/err"
 }
 units="$tmp/root/etc/containers/systemd/agentux-command"
 
@@ -131,5 +146,72 @@ ready=$(grep -n '^curl http://127.0.0.1:8080/readyz' "$FAKE_LOG" | tail -1 | cut
 before="$(find "$units" -type f -exec sha256sum {} + | sort)"
 apply >/dev/null || fail "a second apply failed: $(cat "$tmp/err")"
 [[ "$before" == "$(find "$units" -type f -exec sha256sum {} + | sort)" ]] || fail "a second apply changed the units"
+[[ "$(cat "$tmp/root/var/lib/agentux/command/fleet-mode")" == "workstations" ]] || fail "fleet-mode was not recorded as workstations"
+[[ ! -e "$units/agentux-nodes.network" && ! -e "$units/agentux-node@.container" ]] || fail "node units installed in workstations mode"
+
+# Invalid fleet mode is rejected before writing anything.
+if apply --fleet-mode invalid; then fail "accepted invalid fleet mode"; fi
+grep -q "invalid fleet mode" "$tmp/err" || fail "$(cat "$tmp/err")"
+
+# TLS configured in command.env: native HTTPS /readyz check, with --cacert when configured.
+: >"$FAKE_LOG"
+: >"$FAKE_CURL_ARGS"
+printf 'AGENTUX_COMMAND_PUBLIC_URL=https://command.acme.test\nAGENTUX_COMMAND_TLS_CERT_FILE=/etc/agentux/tls/cert.pem\nAGENTUX_COMMAND_TLS_KEY_FILE=/etc/agentux/tls/key.pem\nAGENTUX_COMMAND_TLS_CA_FILE=/etc/agentux/tls/ca.pem\n' >"$config"
+mkdir -p "$tmp/root/etc/agentux/tls"
+printf 'ca-placeholder\n' >"$tmp/root/etc/agentux/tls/ca.pem"
+apply >"$tmp/out" || fail "TLS apply failed: $(cat "$tmp/err")"
+grep -q '^curl https://127.0.0.1:8080/readyz$' "$FAKE_LOG" || fail "did not check HTTPS /readyz natively: $(cat "$FAKE_LOG")"
+grep -q -- "--cacert $tmp/root/etc/agentux/tls/ca.pem" "$FAKE_CURL_ARGS" || fail "did not pass --cacert: $(cat "$FAKE_CURL_ARGS")"
+if grep -q -- '--insecure' "$FAKE_CURL_ARGS"; then fail "curl must never use --insecure"; fi
+
+# autonomous-containers without deploy/nodes/ in bundle: refused.
+if apply --fleet-mode autonomous-containers; then fail "applied autonomous-containers without deploy/nodes/"; fi
+grep -q 'deploy/nodes/quadlet' "$tmp/err" || fail "$(cat "$tmp/err")"
+
+# Add deploy/nodes/ to the mock bundle.
+mkdir -p "$bundle/deploy/nodes/quadlet"
+printf '[Network]\nSubnet=10.89.43.0/24\n' >"$bundle/deploy/nodes/quadlet/agentux-nodes.network"
+printf '[Container]\nUser=10002:10002\n' >"$bundle/deploy/nodes/quadlet/agentux-node@.container"
+printf '[Container]\nNetwork=agentux-nodes.network\n' >"$bundle/deploy/nodes/quadlet/agentux-command-nodes.conf.example"
+printf 'agents:\n  isolation: required\n' >"$bundle/deploy/nodes/node-policy.yaml"
+
+# autonomous-containers without TLS or https:// NODE_URL: refused.
+printf 'AGENTUX_COMMAND_PUBLIC_URL=https://command.acme.test\n' >"$config"
+if apply --fleet-mode autonomous-containers; then fail "applied autonomous-containers without TLS"; fi
+grep -q 'requires TLS for autonomous nodes' "$tmp/err" || fail "$(cat "$tmp/err")"
+
+# autonomous-containers with wrong existing agentux-nodes subnet: refused without removing network.
+printf 'AGENTUX_COMMAND_PUBLIC_URL=https://command.acme.test\nAGENTUX_COMMAND_TLS_CERT_FILE=/etc/agentux/tls/cert.pem\nAGENTUX_COMMAND_TLS_KEY_FILE=/etc/agentux/tls/key.pem\n' >"$config"
+printf '10.89.99.0/24 \n' >"$FAKE_NODES_NETWORK"
+: >"$FAKE_LOG"
+if apply --fleet-mode autonomous-containers; then fail "applied over wrong agentux-nodes subnet"; fi
+grep -q 'podman network rm agentux-nodes' "$tmp/err" || fail "$(cat "$tmp/err")"
+if grep -q 'podman network rm' "$FAKE_LOG"; then fail "agentux-nodes network was removed"; fi
+printf '10.89.43.0/24 \n' >"$FAKE_NODES_NETWORK"
+
+# autonomous-containers with TLS (single-host dual-home): installs node units, drop-in, default policy.
+apply --fleet-mode autonomous-containers >"$tmp/out" || fail "autonomous-containers apply failed: $(cat "$tmp/err")"
+grep -q 'fleet mode: autonomous-containers' "$tmp/out" || fail "$(cat "$tmp/out")"
+grep -q 'provision-node.sh' "$tmp/out" || fail "missing provision-node.sh hint: $(cat "$tmp/out")"
+cmp -s "$bundle/deploy/nodes/quadlet/agentux-nodes.network" "$units/agentux-nodes.network" || fail "agentux-nodes.network not installed"
+cmp -s "$bundle/deploy/nodes/quadlet/agentux-node@.container" "$units/agentux-node@.container" || fail "agentux-node@.container not installed"
+cmp -s "$bundle/deploy/nodes/quadlet/agentux-command-nodes.conf.example" "$units/agentux-command.container.d/20-agentux-nodes-network.conf" || fail "dual-home drop-in not installed"
+cmp -s "$bundle/deploy/nodes/node-policy.yaml" "$tmp/root/etc/agentux/node-policy.yaml" || fail "default node-policy.yaml not installed"
+[[ "$(cat "$tmp/root/var/lib/agentux/command/fleet-mode")" == "autonomous-containers" ]] || fail "fleet-mode not recorded"
+
+# Operator edits to node-policy.yaml are preserved on re-apply.
+printf '# operator custom policy\nagents:\n  isolation: required\n' >"$tmp/root/etc/agentux/node-policy.yaml"
+before_nodes="$(find "$units" -type f -exec sha256sum {} + | sort)"
+apply --fleet-mode autonomous-containers >/dev/null || fail "autonomous-containers second apply failed: $(cat "$tmp/err")"
+[[ "$before_nodes" == "$(find "$units" -type f -exec sha256sum {} + | sort)" ]] || fail "second autonomous-containers apply changed units"
+grep -q 'operator custom policy' "$tmp/root/etc/agentux/node-policy.yaml" || fail "node-policy.yaml was overwritten"
+
+# hybrid mode with external AGENTUX_COMMAND_NODE_URL: omits/removes dual-home drop-in.
+printf 'AGENTUX_COMMAND_PUBLIC_URL=https://command.acme.test\nAGENTUX_COMMAND_NODE_URL=https://nodes.acme.test\n' >"$config"
+apply --fleet-mode hybrid >"$tmp/out" || fail "hybrid apply failed: $(cat "$tmp/err")"
+grep -q 'fleet mode: hybrid' "$tmp/out" || fail "$(cat "$tmp/out")"
+[[ -e "$units/agentux-nodes.network" && -e "$units/agentux-node@.container" ]] || fail "node units missing in hybrid mode"
+[[ ! -e "$units/agentux-command.container.d/20-agentux-nodes-network.conf" ]] || fail "dual-home drop-in must be removed when AGENTUX_COMMAND_NODE_URL is set"
+[[ "$(cat "$tmp/root/var/lib/agentux/command/fleet-mode")" == "hybrid" ]] || fail "fleet-mode not recorded as hybrid"
 
 echo "profile-command tests passed"
