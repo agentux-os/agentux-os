@@ -7,6 +7,8 @@
 # place. Applying again only rewrites the bundle's own units. Data, the
 # operator's drop-ins and the opt-in parts (backups, egress rules) are never
 # touched.
+#
+# Usage: profile-command [--fleet-mode workstations|autonomous-containers|hybrid]
 set -euo pipefail
 
 # AGENTUX_COMMAND_ROOT moves every path under a directory, for tests only.
@@ -16,15 +18,59 @@ state="$root/var/lib/agentux/command"
 # The file agentux-command's Quadlet reads (EnvironmentFile=).
 config="$state/command.env"
 units="$root/etc/containers/systemd/agentux-command"
-ready_url="${AGENTUX_COMMAND_READY_URL:-http://127.0.0.1:8080/readyz}"
 ready_timeout="${AGENTUX_COMMAND_READY_TIMEOUT:-300}"
 # The bundle network's fixed range (agentux-command 0.3.0 and later).
 subnet="10.89.42.0/24"
+# The autonomous container node network's fixed range (ADR 0032).
+nodes_subnet="10.89.43.0/24"
 
 die() {
     echo "agentux: Command profile: $*" >&2
     exit 1
 }
+
+valid_fleet_mode() {
+    case "$1" in
+        workstations | autonomous-containers | hybrid) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# Reads the last assignment of KEY from command.env, ignoring comments and
+# stripping matching surrounding quotes.
+env_value() {
+    local key="$1"
+    [[ -r "$config" ]] || return 0
+    sed -n "s/^${key}=//p" "$config" | tail -n 1 | sed -e "s/^\"//; s/\"\$//; s/^'//; s/'\$//"
+}
+
+# Parses optional CLI arguments.
+cli_fleet_mode=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --fleet-mode)
+            [[ $# -ge 2 && -n "$2" ]] || die "--fleet-mode requires a value (workstations, autonomous-containers, or hybrid)"
+            cli_fleet_mode="$2"
+            shift 2
+            ;;
+        --fleet-mode=*)
+            cli_fleet_mode="${1#--fleet-mode=}"
+            [[ -n "$cli_fleet_mode" ]] || die "--fleet-mode requires a value (workstations, autonomous-containers, or hybrid)"
+            shift
+            ;;
+        *)
+            die "unknown option: $1 (usage: profile-command [--fleet-mode workstations|autonomous-containers|hybrid])"
+            ;;
+    esac
+done
+
+# Validate explicit CLI/env fleet mode before touching any files or state.
+if [[ -n "$cli_fleet_mode" ]] && ! valid_fleet_mode "$cli_fleet_mode"; then
+    die "invalid fleet mode '$cli_fleet_mode' (expected workstations, autonomous-containers, or hybrid)"
+fi
+if [[ -n "${AGENTUX_COMMAND_FLEET_MODE:-}" ]] && ! valid_fleet_mode "$AGENTUX_COMMAND_FLEET_MODE"; then
+    die "invalid AGENTUX_COMMAND_FLEET_MODE '$AGENTUX_COMMAND_FLEET_MODE' (expected workstations, autonomous-containers, or hybrid)"
+fi
 
 [[ -d "$bundle/deploy/quadlet" && -r "$bundle/image" ]] \
     || die "this image has no Command server bundle ($bundle)"
@@ -39,6 +85,53 @@ install -d -m 0700 "$state"
 if grep -Eq '^[A-Z0-9_]+=.*(replace-with|example\.invalid)' "$config"; then
     die "$config still has placeholder values (replace-with-…, example.invalid)"
 fi
+
+# Precedence: CLI flag > env var > command.env > default (workstations).
+config_fleet_mode="$(env_value AGENTUX_COMMAND_FLEET_MODE)"
+if [[ -n "$cli_fleet_mode" ]]; then
+    fleet_mode="$cli_fleet_mode"
+elif [[ -n "${AGENTUX_COMMAND_FLEET_MODE:-}" ]]; then
+    fleet_mode="$AGENTUX_COMMAND_FLEET_MODE"
+elif [[ -n "$config_fleet_mode" ]]; then
+    fleet_mode="$config_fleet_mode"
+else
+    fleet_mode="workstations"
+fi
+valid_fleet_mode "$fleet_mode" \
+    || die "invalid AGENTUX_COMMAND_FLEET_MODE '$fleet_mode' in $config (expected workstations, autonomous-containers, or hybrid)"
+
+tls_cert="$(env_value AGENTUX_COMMAND_TLS_CERT_FILE)"
+tls_key="$(env_value AGENTUX_COMMAND_TLS_KEY_FILE)"
+node_url="$(env_value AGENTUX_COMMAND_NODE_URL)"
+tls_enabled=0
+if [[ -n "$tls_cert" && -n "$tls_key" ]]; then
+    tls_enabled=1
+fi
+
+# Native HTTPS /readyz detection when Command serves TLS directly (ADR 0031 / 0032).
+if [[ -n "${AGENTUX_COMMAND_READY_URL:-}" ]]; then
+    ready_url="$AGENTUX_COMMAND_READY_URL"
+elif [[ "$tls_enabled" -eq 1 ]]; then
+    ready_url="https://127.0.0.1:8080/readyz"
+else
+    ready_url="http://127.0.0.1:8080/readyz"
+fi
+
+# Optional CA bundle for /readyz verification (never --insecure).
+ca_file="${AGENTUX_COMMAND_READY_CA_CERT:-$(env_value AGENTUX_COMMAND_TLS_CA_FILE)}"
+curl_args=(--fail --silent --max-time 5)
+if [[ -n "$ca_file" ]]; then
+    resolved_ca=""
+    if [[ -r "$ca_file" ]]; then
+        resolved_ca="$ca_file"
+    elif [[ -n "$root" && -r "$root$ca_file" ]]; then
+        resolved_ca="$root$ca_file"
+    else
+        die "configured CA certificate file is not readable: $ca_file"
+    fi
+    curl_args+=(--cacert "$resolved_ca")
+fi
+
 # The secrets the bundle's units name (Secret=NAME,...), so a release that
 # adds or drops one needs no change here.
 mapfile -t secrets < <(sed -n 's/^Secret=\([^,[:space:]]*\).*/\1/p' "$bundle"/deploy/quadlet/*.container | sort -u)
@@ -52,6 +145,23 @@ if podman network exists agentux-command; then
     current="$(podman network inspect agentux-command --format '{{range .Subnets}}{{.Subnet}} {{end}}')"
     [[ " $current " == *" $subnet "* ]] \
         || die "the agentux-command network has no fixed range $subnet yet: stop the bundle, run 'podman network rm agentux-command' (data is kept in volumes) and apply again"
+fi
+
+# Pre-flight checks for autonomous-containers / hybrid fleet modes (ADR 0032).
+if [[ "$fleet_mode" == "autonomous-containers" || "$fleet_mode" == "hybrid" ]]; then
+    nodes_quadlet="$bundle/deploy/nodes/quadlet"
+    for req in agentux-nodes.network agentux-node@.container agentux-command-nodes.conf.example; do
+        [[ -r "$nodes_quadlet/$req" ]] \
+            || die "fleet mode '$fleet_mode' requires $nodes_quadlet/$req in the Command bundle"
+    done
+    if [[ "$tls_enabled" -ne 1 && "$node_url" != https://* ]]; then
+        die "fleet mode '$fleet_mode' requires TLS for autonomous nodes: set AGENTUX_COMMAND_TLS_CERT_FILE and AGENTUX_COMMAND_TLS_KEY_FILE, or AGENTUX_COMMAND_NODE_URL=https://... in $config"
+    fi
+    if podman network exists agentux-nodes; then
+        current_nodes="$(podman network inspect agentux-nodes --format '{{range .Subnets}}{{.Subnet}} {{end}}')"
+        [[ " $current_nodes " == *" $nodes_subnet "* ]] \
+            || die "the agentux-nodes network has no fixed range $nodes_subnet yet: stop autonomous nodes, run 'podman network rm agentux-nodes' and apply again"
+    fi
 fi
 
 # The image first, so a registry problem is reported here and not as a
@@ -76,13 +186,36 @@ for unit in "$bundle"/deploy/quadlet/*; do
 done
 printf '[Container]\nImage=%s\n' "$image" >"$units/agentux-command.container.d/10-agentux-profile.conf"
 
+# Opt-in autonomous container node units (kept separate from deploy/quadlet/).
+if [[ "$fleet_mode" == "autonomous-containers" || "$fleet_mode" == "hybrid" ]]; then
+    install -m 0644 "$bundle/deploy/nodes/quadlet/agentux-nodes.network" "$units/"
+    install -m 0644 "$bundle/deploy/nodes/quadlet/agentux-node@.container" "$units/"
+    nodes_dropin="$units/agentux-command.container.d/20-agentux-nodes-network.conf"
+    if [[ -z "$node_url" ]]; then
+        install -m 0644 "$bundle/deploy/nodes/quadlet/agentux-command-nodes.conf.example" "$nodes_dropin"
+    else
+        rm -f "$nodes_dropin"
+    fi
+    if [[ -r "$bundle/deploy/nodes/node-policy.yaml" && ! -e "$root/etc/agentux/node-policy.yaml" ]]; then
+        install -d -m 0755 "$root/etc/agentux"
+        install -m 0644 "$bundle/deploy/nodes/node-policy.yaml" "$root/etc/agentux/node-policy.yaml"
+    fi
+fi
+
 systemctl daemon-reload
 systemctl start agentux-command.service \
     || die "agentux-command did not start; see 'journalctl -u agentux-command -u agentux-command-postgres'"
 
-until curl --fail --silent --max-time 5 "$ready_url" >/dev/null 2>&1; do
+until curl "${curl_args[@]}" "$ready_url" >/dev/null 2>&1; do
     ((SECONDS < ready_timeout)) \
         || die "Command did not become ready within ${ready_timeout}s at $ready_url; see 'journalctl -u agentux-command -u agentux-command-postgres'"
     sleep 5
 done
-echo "agentux: Command $(<"$bundle/VERSION") is running and ready ($image)"
+
+printf '%s\n' "$fleet_mode" >"$state/fleet-mode"
+chmod 0600 "$state/fleet-mode"
+
+echo "agentux: Command $(<"$bundle/VERSION") is running and ready ($image, fleet mode: $fleet_mode)"
+if [[ "$fleet_mode" == "autonomous-containers" || "$fleet_mode" == "hybrid" ]]; then
+    echo "agentux: Autonomous node units installed. Provision workers with $bundle/deploy/nodes/provision-node.sh and configure host egress rules before production use (ADR 0024 / ADR 0032)."
+fi

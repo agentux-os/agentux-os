@@ -3,29 +3,38 @@ set -euo pipefail
 
 catalog="${AGENTUX_PROFILE_CATALOG:-/usr/share/agentux/profiles/catalog.json}"
 state="${AGENTUX_PROFILE_STATE:-/var/lib/agentux/profile.json}"
+profile_command="${AGENTUX_PROFILE_COMMAND:-/usr/libexec/agentux/profile-command}"
 
 die() { echo "agentux: $*" >&2; exit 2; }
 need_jq() { command -v jq >/dev/null 2>&1 || die "jq is required"; }
 usage() {
     cat >&2 <<'EOF'
-usage: agentux profile {show|plan|apply} PROFILE [--components a,b,...]
-       agentux profile seed PROFILE [--components a,b,...]
+usage: agentux profile {show|plan|apply} PROFILE [--components a,b,...] [--fleet-mode workstations|autonomous-containers|hybrid]
+       agentux profile seed PROFILE [--components a,b,...] [--fleet-mode workstations|autonomous-containers|hybrid]
        agentux profile apply-intent
        agentux profile remove COMPONENT
 EOF
     exit 2
 }
 
+valid_fleet_mode() {
+    case "$1" in
+        workstations | autonomous-containers | hybrid) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 write_state() {
-    local profile="$1" applied="$2" pending="$3" failed="$4" status="$5"
+    local profile="$1" applied="$2" pending="$3" failed="$4" status="$5" fleet_mode="${6:-}"
     mkdir -p "$(dirname "$state")"
     local tmp
     tmp="$(mktemp "${state}.XXXXXX")"
     jq -cn --argjson version "$(jq '.catalogVersion' "$catalog")" \
         --arg profile "$profile" --argjson applied "$applied" \
         --argjson pending "$pending" --argjson failed "$failed" \
-        --arg status "$status" \
-        '{catalogVersion:$version,requested:(if $profile == "" then null else $profile end),status:$status,applied:$applied,pending:$pending,failed:$failed}' \
+        --arg status "$status" --arg fleetMode "$fleet_mode" \
+        '{catalogVersion:$version,requested:(if $profile == "" then null else $profile end),status:$status,applied:$applied,pending:$pending,failed:$failed}
+         + (if $fleetMode == "" then {} else {fleetMode:$fleetMode} end)' \
         >"$tmp"
     mv -f "$tmp" "$state"
 }
@@ -49,23 +58,60 @@ components_of() {
     printf '%s\n' "$components"
 }
 
+has_component() {
+    local components="$1" target="$2"
+    [[ "$(jq -r --arg t "$target" 'index($t) // empty' <<<"$components")" != "" ]]
+}
+
 profile_cmd() {
     need_jq
     [[ -r "$catalog" ]] || die "profile catalog not found: $catalog"
     jq -e '.catalogVersion and (.profiles | type == "object") and (.components | type == "object")' \
         "$catalog" >/dev/null || die "invalid profile catalog: $catalog"
-    local action value components_arg
+    local action value components_arg fleet_mode
     action="${1:-}"
     value="${2:-}"
     components_arg=""
+    fleet_mode=""
     [[ -n "$action" ]] || usage
     if [[ "$action" != show && "$action" != apply-intent && -z "$value" ]]; then
         usage
     fi
-    if [[ "${3:-}" == --components && -n "${4:-}" ]]; then
-        components_arg="$4"
-    elif [[ -n "${3:-}" ]]; then
-        usage
+    if [[ $# -ge 2 ]]; then
+        shift 2
+    else
+        shift "$#"
+    fi
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --components)
+                [[ $# -ge 2 && -n "$2" ]] || usage
+                components_arg="$2"
+                shift 2
+                ;;
+            --fleet-mode)
+                [[ $# -ge 2 && -n "$2" ]] || usage
+                fleet_mode="$2"
+                shift 2
+                ;;
+            --fleet-mode=*)
+                fleet_mode="${1#--fleet-mode=}"
+                [[ -n "$fleet_mode" ]] || usage
+                shift
+                ;;
+            *)
+                usage
+                ;;
+        esac
+    done
+
+    if [[ -n "$fleet_mode" ]]; then
+        case "$action" in
+            plan | apply | seed) ;;
+            *) usage ;;
+        esac
+        valid_fleet_mode "$fleet_mode" \
+            || die "invalid fleet mode: $fleet_mode (expected workstations, autonomous-containers, or hybrid)"
     fi
 
     case "$action" in
@@ -81,7 +127,7 @@ profile_cmd() {
             intent="$(dirname "$state")/profile-intent.json"
             if [[ -r "$intent" ]] && jq -e '.profile | type == "string"' "$intent" >/dev/null 2>&1; then
                 shown="$(jq -c --slurpfile intent "$intent" \
-                    '. + {intent: ($intent[0] | {profile, components: (.components // null)})}' <<<"$shown")"
+                    '. + {intent: ($intent[0] | {profile, components: (.components // null)} + (if has("fleetMode") then {fleetMode} else {} end))}' <<<"$shown")"
             fi
             printf '%s\n' "$shown"
             ;;
@@ -90,24 +136,32 @@ profile_cmd() {
                 || die "unknown profile: $value"
             local components
             components="$(components_of "$value" "$components_arg")" || exit 2
-            jq -cn --arg profile "$value" --argjson components "$components" \
-                '{profile:$profile,components:$components}'
+            if [[ -n "$fleet_mode" ]] && ! has_component "$components" command-server; then
+                die "--fleet-mode is only valid for profiles that include command-server"
+            fi
+            jq -cn --arg profile "$value" --argjson components "$components" --arg fleetMode "$fleet_mode" \
+                '{profile:$profile,components:$components}
+                 + (if $fleetMode == "" then {} else {fleetMode:$fleetMode} end)'
             if [[ "$action" == apply ]]; then
                 local previous_applied error failed
                 previous_applied='[]'
                 [[ -r "$state" ]] && previous_applied="$(jq -c '.applied // []' "$state")"
-                write_state "$value" "$previous_applied" "$components" '[]' pending
-                if [[ "$(jq -r 'index("command-server") // empty' <<<"$components")" != "" ]]; then
-                    [[ -x /usr/libexec/agentux/profile-command ]] \
+                write_state "$value" "$previous_applied" "$components" '[]' pending "$fleet_mode"
+                if has_component "$components" command-server; then
+                    [[ -x "$profile_command" ]] \
                         || die "Command profile support is unavailable"
-                    if ! error="$('/usr/libexec/agentux/profile-command' 2>&1)"; then
+                    local -a cmd=("$profile_command")
+                    if [[ -n "$fleet_mode" ]]; then
+                        cmd+=(--fleet-mode "$fleet_mode")
+                    fi
+                    if ! error="$("${cmd[@]}" 2>&1)"; then
                         failed="$(jq -cn --arg error "$error" '[{component:"command-server",error:$error}]')"
-                        write_state "$value" "$previous_applied" "$components" "$failed" failed
+                        write_state "$value" "$previous_applied" "$components" "$failed" failed "$fleet_mode"
                         printf '%s\n' "$error" >&2
                         return 1
                     fi
                 fi
-                write_state "$value" "$components" '[]' '[]' applied
+                write_state "$value" "$components" '[]' '[]' applied "$fleet_mode"
             fi
             ;;
         seed)
@@ -116,28 +170,36 @@ profile_cmd() {
             local intent tmp components
             # Checked now, so a bad selection fails in setup, not at first boot.
             components="$(components_of "$value" "$components_arg")" || exit 2
+            if [[ -n "$fleet_mode" ]] && ! has_component "$components" command-server; then
+                die "--fleet-mode is only valid for profiles that include command-server"
+            fi
             mkdir -p "$(dirname "$state")"
             intent="$(dirname "$state")/profile-intent.json"
             tmp="$(mktemp "${intent}.XXXXXX")"
             jq -cn --argjson version "$(jq '.catalogVersion' "$catalog")" \
-                --arg profile "$value" --argjson components "$components" \
+                --arg profile "$value" --argjson components "$components" --arg fleetMode "$fleet_mode" \
                 '{catalogVersion:$version,profile:$profile}
-                 + (if $profile == "custom" then {components:$components} else {} end)' >"$tmp"
+                 + (if $profile == "custom" then {components:$components} else {} end)
+                 + (if $fleetMode == "" then {} else {fleetMode:$fleetMode} end)' >"$tmp"
             mv -f "$tmp" "$intent"
             ;;
         apply-intent)
-            local intent profile
+            local intent profile intent_fleet_mode
             intent="$(dirname "$state")/profile-intent.json"
             [[ -r "$intent" ]] || exit 0
             profile="$(jq -er '.profile' "$intent")" || die "invalid profile intent: $intent"
+            intent_fleet_mode="$(jq -r '.fleetMode // empty' "$intent")"
+            local -a apply_args=(apply "$profile")
             if [[ "$profile" == custom ]]; then
                 local selected
                 selected="$(jq -er '.components | if type == "array" and length > 0 then join(",") else error end' "$intent")" \
                     || die "invalid profile intent: custom without components: $intent"
-                profile_cmd apply custom --components "$selected" >/dev/null
-            else
-                profile_cmd apply "$profile" >/dev/null
+                apply_args+=(--components "$selected")
             fi
+            if [[ -n "$intent_fleet_mode" ]]; then
+                apply_args+=(--fleet-mode "$intent_fleet_mode")
+            fi
+            profile_cmd "${apply_args[@]}" >/dev/null
             rm -f "$intent"
             ;;
         remove)
@@ -164,7 +226,7 @@ profile_cmd() {
                     && die "cannot remove $component while $dependent depends on it"
             done
             remaining="$(jq -c --arg component "$component" 'map(select(. != $component))' <<<"$applied")"
-            write_state "$(jq -r '.requested // "custom"' "$state")" "$remaining" '[]' '[]' applied
+            write_state "$(jq -r '.requested // "custom"' "$state")" "$remaining" '[]' '[]' applied "$(jq -r '.fleetMode // empty' "$state")"
             ;;
         *) usage ;;
     esac

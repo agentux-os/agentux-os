@@ -113,4 +113,35 @@ fi
 grep -q '"status":"failed"' "$AGENTUX_PROFILE_STATE"
 test -e "$tmp/state/profile-intent.json"
 
+# Fleet mode validation, seed/show/plan, and pass-through to profile-command.
+rm -f "$tmp/state/profile-intent.json" "$AGENTUX_PROFILE_STATE"
+if bash "$here/files/usr/bin/agentux" profile plan command --fleet-mode bogus >/dev/null 2>&1; then
+    echo "invalid fleet mode was accepted" >&2
+    exit 1
+fi
+if bash "$here/files/usr/bin/agentux" profile plan workstation --fleet-mode hybrid >/dev/null 2>&1; then
+    echo "fleet mode was accepted on workstation profile" >&2
+    exit 1
+fi
+plan_hybrid="$(bash "$here/files/usr/bin/agentux" profile plan command --fleet-mode hybrid)"
+jq -e '.profile == "command" and .fleetMode == "hybrid"' <<<"$plan_hybrid" >/dev/null
+
+bash "$here/files/usr/bin/agentux" profile seed command --fleet-mode hybrid
+jq -e '.profile == "command" and .fleetMode == "hybrid"' "$tmp/state/profile-intent.json" >/dev/null
+bash "$here/files/usr/bin/agentux" profile show \
+    | jq -e '.intent == {profile:"command",components:null,fleetMode:"hybrid"}' >/dev/null
+
+cat >"$tmp/mock-profile-command" <<'MOCK'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >"$MOCK_PROFILE_COMMAND_ARGS"
+MOCK
+chmod +x "$tmp/mock-profile-command"
+export AGENTUX_PROFILE_COMMAND="$tmp/mock-profile-command"
+export MOCK_PROFILE_COMMAND_ARGS="$tmp/profile-command-args"
+
+bash "$here/files/usr/bin/agentux" profile apply-intent >/dev/null
+test ! -e "$tmp/state/profile-intent.json"
+grep -qx -- '--fleet-mode hybrid' "$MOCK_PROFILE_COMMAND_ARGS"
+jq -e '.requested == "command" and .status == "applied" and .fleetMode == "hybrid"' "$AGENTUX_PROFILE_STATE" >/dev/null
+
 echo "profile tests passed"

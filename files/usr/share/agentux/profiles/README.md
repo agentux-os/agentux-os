@@ -1,7 +1,11 @@
 # AgentUX OS profiles
 
-The signed image is the same for every role. The profile manager records the
-role selected during installation and applies it on first boot:
+The signed image is the same for every role. The `workstation` profile is
+usable standalone by an individual developer, or enrolled in an organization
+with `aux node enroll` so Command and Office can observe and govern
+human-operated work ([ADR 0032](https://github.com/agentux-os/agentux/blob/main/docs/adr/0032-workstation-iso-and-containerized-autonomous-nodes.md)).
+The profile manager records the role selected during installation and applies
+it on first boot:
 
 ```sh
 agentux profile show
@@ -70,7 +74,36 @@ The profile:
 3. pins the image in a drop-in of its own,
    `agentux-command.container.d/10-agentux-profile.conf`;
 4. starts Command, which starts PostgreSQL;
-5. waits until `/readyz` answers (up to 5 minutes).
+5. waits until `/readyz` answers (up to 5 minutes). When both
+   `AGENTUX_COMMAND_TLS_CERT_FILE` and `AGENTUX_COMMAND_TLS_KEY_FILE` are set
+   in `command.env`, it checks `https://127.0.0.1:8080/readyz` natively using
+   the host trust store (or `AGENTUX_COMMAND_READY_CA_CERT` /
+   `AGENTUX_COMMAND_TLS_CA_FILE` via `curl --cacert`; `--insecure` is never
+   used). Override the URL with `AGENTUX_COMMAND_READY_URL` if needed.
+
+**Fleet modes ([ADR 0032](https://github.com/agentux-os/agentux/blob/main/docs/adr/0032-workstation-iso-and-containerized-autonomous-nodes.md)).**
+Profiles containing `command-server` (`command`, `complete`, or `custom`)
+accept `--fleet-mode {workstations|autonomous-containers|hybrid}` (or
+`AGENTUX_COMMAND_FLEET_MODE` in the environment or `command.env`):
+
+- `workstations` (default) — installs only `deploy/quadlet/` for
+  human-operated workstations.
+- `autonomous-containers` — additionally installs `agentux-nodes.network`,
+  `agentux-node@.container`, the default `/etc/agentux/node-policy.yaml` (if
+  absent), and `agentux-command.container.d/20-agentux-nodes-network.conf`
+  (when `AGENTUX_COMMAND_NODE_URL` is empty for single-host dual-home mode).
+  Requires TLS (`AGENTUX_COMMAND_TLS_CERT_FILE`/`_KEY_FILE` or
+  `AGENTUX_COMMAND_NODE_URL=https://...`) and a Command bundle carrying
+  `deploy/nodes/`.
+- `hybrid` — same node units as `autonomous-containers`, intended for
+  organizations running both human workstations and autonomous containers.
+
+```sh
+sudo agentux profile apply command --fleet-mode hybrid
+```
+
+The selected mode is saved in `/var/lib/agentux/command/fleet-mode` and
+recorded in `/var/lib/agentux/profile.json`.
 
 If something is missing, it names it and changes nothing.
 
