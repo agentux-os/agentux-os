@@ -5,8 +5,7 @@
 # Antigravity CLI, their ACP adapters and the dev tools at the first login.
 # The live session does not start it at login: the downloads would land in
 # RAM (the live root is a tmpfs overlay) and are gone at reboot. This starts
-# it on request; it still skips Antigravity's ~1 GB ACP server, which never
-# runs live.
+# it on request.
 set -uo pipefail
 
 notify() {

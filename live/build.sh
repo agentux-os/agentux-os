@@ -13,8 +13,7 @@
 #     into Plasma (or COSMIC), with Fedora's live tweaks;
 #   - no ~1 GB of downloads into RAM at login: the agent CLIs' first-login
 #     unit is not started at login but on demand ("Try the agent CLIs in
-#     this session" in the application menu), and
-#     the Antigravity ACP server is skipped altogether;
+#     this session" in the application menu);
 #   - a demo: agentuxd with --fake-agents and a sample project whose runs
 #     the cockpit shows moving, explained by a note on the desktop;
 #   - the installer: Anaconda (liveinst), started by "Install AgentUX", which
@@ -176,16 +175,14 @@ fi
 
 # Login-time downloads: none. The agent CLIs install on demand, into RAM
 # ("Try the agent CLIs in this session" in the application menu starts the
-# unit); the Antigravity ACP server
-# (~1 GB unpacked) never runs live, see its drop-in.
-systemctl --global disable agentux-first-login.service agentux-antigravity-acp.service
+# unit).
+systemctl --global disable agentux-first-login.service
 # Nothing to update or mark on a live medium: bootupd's boot-time update
 # fails there, and so does GRUB's boot-success flag.
 systemctl disable bootloader-update.service
 systemctl --global disable grub-boot-success.timer
 systemctl --global enable agentux-live-demo.service
 test ! -e /etc/systemd/user/default.target.wants/agentux-first-login.service
-test ! -e /etc/systemd/user/default.target.wants/agentux-antigravity-acp.service
 test -e /etc/systemd/user/default.target.wants/agentuxd.service
 grep -q -- '--fake-agents' /usr/lib/systemd/user/agentuxd.service.d/50-agentux-live.conf
 

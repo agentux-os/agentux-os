@@ -221,14 +221,11 @@ phase_checks() {
 
     echo "== no login-time downloads"
     local unit state
-    for unit in agentux-first-login.service agentux-antigravity-acp.service; do
-        state="$(user_systemctl show -P ActiveState "$unit" 2>&1)"
-        if [[ "$state" == inactive ]]; then ok "$unit not started ($state)"; else bad "$unit is $state"; fi
-        if user_systemctl is-enabled -q "$unit" 2>/dev/null; then bad "$unit enabled for the live user"; else ok "$unit not enabled"; fi
-    done
+    unit=agentux-first-login.service
+    state="$(user_systemctl show -P ActiveState "$unit" 2>&1)"
+    if [[ "$state" == inactive ]]; then ok "$unit not started ($state)"; else bad "$unit is $state"; fi
+    if user_systemctl is-enabled -q "$unit" 2>/dev/null; then bad "$unit enabled for the live user"; else ok "$unit not enabled"; fi
     assert "no ~/.local/bin/claude (agent CLIs on demand)" test ! -e "/var/home/$user/.local/bin/claude"
-    assert "Antigravity ACP server unit skips live sessions" \
-        bash -c "grep -qx 'ConditionKernelCommandLine=!rd.live.image' /usr/lib/systemd/user/agentux-antigravity-acp.service.d/50-agentux-live.conf"
 
     echo "== installer (warnings only)"
     local desktop="/var/home/$user/Desktop"
@@ -409,9 +406,8 @@ phase_verify() {
     if grep -q '^liveuser:' "$deploy/etc/passwd" 2>/dev/null; then bad "liveuser exists in the installed system"; else ok "no liveuser in the installed system"; fi
     if grep -q '^installtest:' "$deploy/etc/passwd" 2>/dev/null; then ok "the installer's user exists"; else warn "installtest user not found in the deployment's /etc/passwd"; fi
     if [[ -L "$deploy/etc/systemd/user/default.target.wants/agentux-first-login.service" \
-        && -L "$deploy/etc/systemd/user/default.target.wants/agentux-antigravity-acp.service" \
         && ! -L "$deploy/etc/systemd/user/default.target.wants/agentux-live-demo.service" ]]; then
-        ok "installed system runs first-login and the ACP server unit, not the live demo"
+        ok "installed system runs first-login, not the live demo"
     else
         bad "installed system's user units differ from the image's"
     fi

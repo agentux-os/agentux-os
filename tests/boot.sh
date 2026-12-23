@@ -15,9 +15,8 @@
 #                    cockpit and no Welcome Center (reported, but boot-vm.sh
 #                    does not fail on them)
 #   boot.sh sample UNIT MARKER
-#                    samples a unit's memory (first-login's, the Antigravity
-#                    ACP server's) until it completed (run in the background
-#                    from the first SSH login)
+#                    samples a unit's memory (first-login's) until it completed
+#                    (run in the background from the first SSH login)
 # EXPECTED_IMAGE is the image reference the system should have booted, and
 # EXPECTED_AUX_VERSION the agentux-core version `aux --version` should report. An
 # optional GITHUB_TOKEN is used only to retry a failed first login (mise
@@ -61,8 +60,6 @@ uid="$(id -u)"
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$uid}"
 state="${XDG_STATE_HOME:-$HOME/.local/state}/agentux"
 marker="$state/first-login.done"
-acp_unit=agentux-antigravity-acp.service
-acp_marker="$state/antigravity-acp.done"
 memory_samples=/var/tmp/first-login-memory
 
 failed_units() {
@@ -74,11 +71,6 @@ failed_units() {
         return
     fi
     for unit in $units; do
-        # Antigravity's ACP server is optional; check_antigravity_acp reports it.
-        if [[ "$unit" == "$acp_unit" ]]; then
-            warn "failed unit ($1): $unit (optional)"
-            continue
-        fi
         bad "failed unit ($1): $unit"
         systemctl "$1" status --no-pager --lines=15 "$unit" 2>&1 | indent
     done
@@ -351,7 +343,7 @@ report_used() {
     metric "$2 run" "${used:-?}"
 }
 
-# Started by boot-vm.sh as transient user services right after the first SSH
+# Started by boot-vm.sh as a transient user service right after the first SSH
 # login, which starts the user manager and with it first-login: samples the
 # cgroup of a unit ($1, done once marker $2 exists) every second until it
 # completed, for what systemd's own "memory peak" does not tell apart. Writes
@@ -432,39 +424,6 @@ check_first_login() {
     report_timings "$unit" "$state/first-login.steps" first-login bad
     report_used "$unit" first-login
     report_memory "$unit" first-login boot-test-memory.service
-}
-
-# Antigravity's ACP server, in a lower-priority unit of its own that runs
-# after first-login. It is optional: only a missing start timeout fails here.
-check_antigravity_acp() {
-    echo "== Antigravity ACP server (optional, own unit)"
-    local unit="$acp_unit" budget limit st="" sub=""
-    assert "$unit runs at low priority (Nice=19, IOSchedulingClass=idle)" \
-        bash -c "systemctl --user show -P Nice $unit | grep -qx 19 && systemctl --user show -P IOSchedulingClass $unit | grep -qxE '3|idle'"
-    budget="$(start_timeout "$unit")"
-    limit="${ACP_TIMEOUT:-$(( ${budget:-1500} + 120 ))}"
-    echo "      waiting up to ${limit}s for $unit"
-    watch_unit "$unit" "$acp_marker" "$limit"
-    echo "      $unit: $st/$sub, result $(systemctl --user show -P Result "$unit"), restarts $(systemctl --user show -P NRestarts "$unit"), ran $(systemctl --user show -P ExecMainStartTimestamp "$unit") .. $(systemctl --user show -P ExecMainExitTimestamp "$unit")"
-    if [[ -e "$acp_marker" ]]; then
-        ok "$unit completed (marker $acp_marker)"
-    else
-        warn "$unit did not complete (optional); its log:"
-        journalctl --user -u "$unit" --no-pager -o cat -n 40 | indent
-    fi
-    local fl_exit acp_start
-    fl_exit="$(systemctl --user show -P ExecMainExitTimestampMonotonic agentux-first-login.service)"
-    acp_start="$(systemctl --user show -P ExecMainStartTimestampMonotonic "$unit")"
-    if [[ "$fl_exit" =~ ^[1-9][0-9]*$ && "$acp_start" =~ ^[1-9][0-9]*$ ]]; then
-        if (( acp_start >= fl_exit )); then
-            ok "$unit started after first-login finished"
-        else
-            warn "$unit started before first-login finished"
-        fi
-    fi
-    report_timings "$unit" "$state/antigravity-acp.steps" "Antigravity ACP server" warn
-    report_used "$unit" "Antigravity ACP server"
-    report_memory "$unit" "Antigravity ACP server" boot-test-memory-acp.service
     failed_units --user
 }
 
@@ -477,7 +436,7 @@ check_system_users() {
     uid_min="$(awk '$1 == "UID_MIN" {print $2}' /etc/login.defs)"
     # The cockpit's autostart unit starts for every graphical session and its
     # wrapper exits for system users; check_wizard_session covers it.
-    for unit in agentux-first-login.service "$acp_unit" agentuxd.service; do
+    for unit in agentux-first-login.service agentuxd.service; do
         # Only "Starting/Started" count; a manager whose condition check
         # skipped the unit logs that under USER_UNIT too.
         uids="$(sudo journalctl -b -o json USER_UNIT="$unit" \
@@ -555,7 +514,7 @@ check_wizard_session() {
     else
         ok "first-login not running as UID $wuid"
     fi
-    for unit in agentuxd.service agentux-first-login.service "$acp_unit"; do
+    for unit in agentuxd.service agentux-first-login.service; do
         out="$("${manager[@]}" is-active "$unit" 2>&1)"
         if [[ "$out" == active || "$out" == activating ]]; then
             bad "$unit is $out in plasma-setup's user manager"
@@ -921,7 +880,6 @@ case "$phase" in
         check_splash
         check_grub_theme
         check_first_login
-        check_antigravity_acp
         check_system_users
         check_wizard_session
         check_desktop_files

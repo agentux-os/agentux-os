@@ -3,8 +3,7 @@
 #   podman run --rm -v ./tests:/tests:ro,z <image> /tests/smoke.sh
 # Creates a regular user, runs first-login as that user for real (needs
 # network), bounded by its unit's TimeoutStartSec, and checks that every tool
-# resolves from a clean login shell. Then installs Antigravity's ACP server
-# the way its own unit does (warnings only). Step timings go to the log and,
+# resolves from a clean login shell. Step timings go to the log and,
 # if SMOKE_SUMMARY names a file, to it as Markdown. SMOKE_VARIANT selects the
 # expected desktop image; its session-specific packages and defaults are
 # checked independently.
@@ -53,8 +52,8 @@ unit_timeout() {
     esac
 }
 
-# timed_run MODE UNIT: runs `first-login MODE` as the user, bounded by the
-# unit's TimeoutStartSec as systemd would, and reports each step's time.
+# timed_run NAME UNIT: runs first-login as the user, bounded by the unit's
+# TimeoutStartSec as systemd would, and reports each step's time.
 # Sets run_rc, run_took and run_budget.
 timed_run() {
     local mode="$1" unit="$2" budget
@@ -66,7 +65,7 @@ timed_run() {
     local start=$SECONDS
     echo "::group::first-login $mode (budget ${budget}s, $unit TimeoutStartSec)"
     run_rc=0
-    as_user timeout --kill-after=30 "$budget" /usr/libexec/agentux/first-login "$mode" || run_rc=$?
+    as_user timeout --kill-after=30 "$budget" /usr/libexec/agentux/first-login || run_rc=$?
     run_took=$(( SECONDS - start ))
     run_budget=$budget
     echo "::endgroup::"
@@ -231,8 +230,6 @@ assert "agentuxd enabled for all users" \
     test -L /etc/systemd/user/default.target.wants/agentuxd.service
 assert "agentux-first-login enabled for all users" \
     test -L /etc/systemd/user/default.target.wants/agentux-first-login.service
-assert "agentux-antigravity-acp enabled for all users" \
-    test -L /etc/systemd/user/default.target.wants/agentux-antigravity-acp.service
 
 # Start the daemon as the user, the way its user unit does, and talk to it.
 runtime_dir="$(mktemp -d)"
@@ -328,22 +325,20 @@ welcome_wizard() {
 }
 welcome_wizard
 
-# Antigravity's ACP server has a lower-priority unit of its own; it is
-# optional, so a failure or timeout here only warns.
-timed_run antigravity-acp agentux-antigravity-acp.service
-if (( run_rc == 124 || run_rc == 137 )); then
-    echo "::warning::Antigravity ACP server did not finish within ${run_budget}s"
-elif (( run_rc != 0 )); then
-    echo "::warning::Antigravity ACP server install failed (exit $run_rc)"
-fi
-
 echo "== optional ACP extras (warnings only)"
-for cmd in claude-agent-acp codex-acp agy-acp-server; do
+for cmd in claude-agent-acp codex-acp; do
     if as_user bash -lc "test -x \"\$(command -v $cmd)\"" </dev/null; then
         echo "ok    $cmd"
     else
         echo "::warning::optional $cmd not installed"
     fi
 done
+# agentuxd starts Antigravity with this command; the CLI updates itself, so a
+# release that moves its ACP server again shows up here.
+if as_user timeout 60 bash -lc 'agy acp --help 2>&1 | grep -q -- --process-per-session' </dev/null; then
+    echo "ok    agy acp --process-per-session"
+else
+    echo "::warning::agy has no \`acp --process-per-session\`"
+fi
 
 exit "$fail"
