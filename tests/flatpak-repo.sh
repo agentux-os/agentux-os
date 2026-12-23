@@ -76,7 +76,7 @@ done
 
 work=$(mktemp -d)
 server_pid=""
-# shellcheck disable=SC2329 # invoked by trap EXIT
+# shellcheck disable=SC2317,SC2329 # invoked by trap EXIT
 cleanup() {
     if [[ -n $server_pid ]]; then
         kill "$server_pid" 2>/dev/null || true
