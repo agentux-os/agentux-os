@@ -264,7 +264,7 @@ RUN jq --arg key /etc/pki/containers/agentux-os.pub \
 # AgentUX itself, pinned to GitHub releases in this one place.
 # `just bump-agentux` moves the pins to the latest releases (pre-releases
 # included) and recomputes the desktop overlay checksums.
-ARG AGENTUX_CORE_VERSION=0.5.7
+ARG AGENTUX_CORE_VERSION=0.5.8
 ARG AGENTUX_OFFICE_VERSION=0.1.0
 ARG AGENTUX_DESKTOP_VERSION=0.5.16
 ARG AGENTUX_PLASMA_SHA256=95826c0da01a6a3cb5fcbcd082a929e1fc5f03516fc2e56a0b7977eea1d6a5bd
@@ -334,10 +334,10 @@ RUN arch="$(uname -m)" \
 # units, systemd units and operator scripts from the agentux-command release
 # archive (checked against pinned SHA-256 values), and the image it runs,
 # pinned by digest. Nothing runs until `agentux profile apply command`.
-ARG AGENTUX_COMMAND_VERSION=0.4.3
-ARG AGENTUX_COMMAND_X86_64_SHA256=401823fceb7aa7e2947b4c14c7404f04c84cd005854f11dd4e827998f227f4a5
-ARG AGENTUX_COMMAND_AARCH64_SHA256=b2a07a17693e0ae1afe37e87f0589a6b1b77dd4b989656d30230782f622a6356
-ARG AGENTUX_COMMAND_IMAGE_DIGEST=sha256:cc122b9d3d7934b79163fddeac76437706e4c46cbcdb0203edced896d406e8ba
+ARG AGENTUX_COMMAND_VERSION=0.4.5
+ARG AGENTUX_COMMAND_X86_64_SHA256=a8ee2e80c8e22932924ecffbc30e366c5cd9f2b80ef416fc09a36e428349d1e0
+ARG AGENTUX_COMMAND_AARCH64_SHA256=356e1eb05943743ad3d42e6a731224c576fa4a1ef987e6e2d67bfda5232f4edd
+ARG AGENTUX_COMMAND_IMAGE_DIGEST=sha256:dfa75b4e203de494fb6245d3effa48ff0a882d289ccefeed518fdff79fde6a45
 RUN arch="$(uname -m)" \
     && case "$arch" in \
         x86_64) sum="$AGENTUX_COMMAND_X86_64_SHA256" ;; \
