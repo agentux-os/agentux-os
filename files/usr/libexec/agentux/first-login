@@ -95,8 +95,19 @@ install_antigravity_cli() {
     run_installer https://antigravity.google/cli/install.sh
 }
 
+# Codex's binary for this machine is an optional dependency, published minutes
+# after the package that names it. In between, npm leaves it out and still
+# succeeds, so only running codex tells. A later attempt needs
+# --prefer-online: npm would trust its cached copy of the package's versions.
 install_codex() {
-    npm install --global --prefix "$HOME/.local" @openai/codex
+    local attempt
+    for attempt in 1 2 3; do
+        npm install --global --prefix "$HOME/.local" --prefer-online @openai/codex \
+            && "$HOME/.local/bin/codex" --version && return 0
+        echo "agentux: Codex does not run after npm install (attempt $attempt)" >&2
+        [[ $attempt == 3 ]] || sleep $((attempt * 30))
+    done
+    return 1
 }
 
 install_dev_tools() {
