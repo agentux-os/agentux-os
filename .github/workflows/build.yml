@@ -39,7 +39,7 @@ jobs:
           node tests/live-desktop-contract.mjs
           node tests/build-workflow-contract.mjs
           tests/bump-agentux.sh
-          tests/first-login-codex.sh
+          tests/first-login.sh
 
   # One native build per architecture: no QEMU emulation, so the arm64 image
   # is built (and its RPM scriptlets run) on real aarch64. Each leg pushes its

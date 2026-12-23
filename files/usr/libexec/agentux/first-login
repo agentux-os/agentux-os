@@ -80,11 +80,38 @@ run_installer() {
     return "$rc"
 }
 
+# until_runs CHECK INSTALL...: installs a tool and runs CHECK, which must
+# succeed; installs again when it doesn't. An installer can succeed and leave
+# a tool that can't start. The agents' npm packages take this machine's binary
+# from an optional dependency, published minutes after the package that names
+# it: in between, npm leaves it out without an error.
+until_runs() {
+    local check="$1" attempt
+    shift
+    for attempt in 1 2 3; do
+        "$@" || return
+        bash -c "$check" </dev/null && return 0
+        echo "agentux: installed, but \`$check\` fails (attempt $attempt)" >&2
+        [[ $attempt == 3 ]] || sleep $((attempt * 30))
+    done
+    return 1
+}
+
+# npm_global PACKAGE...: --prefer-online, or a later attempt would trust the
+# cached list of versions and leave out the same binary.
+npm_global() {
+    npm install --global --prefix "$HOME/.local" --prefer-online "$@"
+}
+
 install_claude() {
-    run_installer https://claude.ai/install.sh
+    until_runs 'claude --version' run_installer https://claude.ai/install.sh
 }
 
 install_opencode() {
+    until_runs 'opencode --version' opencode_installer
+}
+
+opencode_installer() {
     # The installer puts the binary in ~/.opencode/bin, where it also updates
     # itself; link it into ~/.local/bin instead of editing shell rc files.
     run_installer https://opencode.ai/install --no-modify-path \
@@ -92,22 +119,11 @@ install_opencode() {
 }
 
 install_antigravity_cli() {
-    run_installer https://antigravity.google/cli/install.sh
+    until_runs 'agy --version' run_installer https://antigravity.google/cli/install.sh
 }
 
-# Codex's binary for this machine is an optional dependency, published minutes
-# after the package that names it. In between, npm leaves it out and still
-# succeeds, so only running codex tells. A later attempt needs
-# --prefer-online: npm would trust its cached copy of the package's versions.
 install_codex() {
-    local attempt
-    for attempt in 1 2 3; do
-        npm install --global --prefix "$HOME/.local" --prefer-online @openai/codex \
-            && "$HOME/.local/bin/codex" --version && return 0
-        echo "agentux: Codex does not run after npm install (attempt $attempt)" >&2
-        [[ $attempt == 3 ]] || sleep $((attempt * 30))
-    done
-    return 1
+    until_runs 'codex --version' npm_global @openai/codex
 }
 
 install_dev_tools() {
@@ -116,10 +132,11 @@ install_dev_tools() {
 
 # ACP adapters for Claude Code and Codex (OpenCode speaks ACP itself via
 # `opencode acp`). Installing them now spares the first ACP session an npx
-# download; without them `npx -y` still works.
+# download; without them `npx -y` still works. Each brings its agent's binary;
+# their own --version answers without it, so the checks go through to the agent.
 install_acp_adapters() {
-    npm install --global --prefix "$HOME/.local" \
-        @agentclientprotocol/claude-agent-acp @agentclientprotocol/codex-acp
+    until_runs 'claude-agent-acp --cli --version && codex-acp cli --help >/dev/null' \
+        npm_global @agentclientprotocol/claude-agent-acp @agentclientprotocol/codex-acp
 }
 
 # Antigravity's ACP server is a separate ~1 GB download whose URL changes with
@@ -158,7 +175,8 @@ install_antigravity_acp() {
     return "$rc"
 }
 
-export -f fetch run_installer install_claude install_opencode \
+export -f fetch run_installer until_runs npm_global opencode_installer \
+    install_claude install_opencode \
     install_antigravity_cli install_codex install_dev_tools \
     install_acp_adapters install_antigravity_acp
 
