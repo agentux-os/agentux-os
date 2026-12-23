@@ -1,35 +1,24 @@
 #!/usr/bin/bash
 # Installs per-user tools that update faster than the image.
 #
-#   first-login                  the coding agent CLIs, their ACP adapters and
-#                                the mise-managed dev tools
-#                                (agentux-first-login.service)
-#   first-login antigravity-acp  Antigravity's ACP server, a ~1 GB download
-#                                kept off the critical path
-#                                (agentux-antigravity-acp.service)
-#
-# Each runs once per user; rerun with `rm ~/.local/state/agentux/<name>.done`.
+# Installs the coding agent CLIs, their ACP adapters and the mise-managed dev
+# tools (agentux-first-login.service). Runs once per user; rerun with
+# `rm ~/.local/state/agentux/first-login.done`.
 #
 # Every step runs under `timeout` with its own budget, and every download is
 # bounded (connect timeout, stall detection, a maximum time), so a stuck
 # server or vendor installer cannot hold the unit forever: a required step
 # that fails or times out fails the run, which systemd retries; an optional
-# one only logs a warning. The units' TimeoutStartSec is the sum of these
+# one only logs a warning. The unit's TimeoutStartSec is the sum of these
 # budgets plus a margin; keep them in sync. Each step's outcome and duration
-# goes to ~/.local/state/agentux/<name>.steps (name, result, seconds, budget,
-# tab separated) for the tests to report.
+# goes to ~/.local/state/agentux/first-login.steps (name, result, seconds,
+# budget, tab separated) for the tests to report.
 set -uo pipefail
-
-mode="${1:-first-login}"
-case "$mode" in
-    first-login|antigravity-acp) ;;
-    *) echo "usage: $0 [antigravity-acp]" >&2; exit 2 ;;
-esac
 
 state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/agentux"
 data_dir="${XDG_DATA_HOME:-$HOME/.local/share}"
-marker="$state_dir/$mode.done"
-steps_file="$state_dir/$mode.steps"
+marker="$state_dir/first-login.done"
+steps_file="$state_dir/first-login.steps"
 [[ -e "$marker" ]] && exit 0
 mkdir -p "$state_dir" "$HOME/.local/bin"
 : >"$steps_file"
@@ -130,8 +119,8 @@ install_dev_tools() {
     mise use --global bun lazygit ast-grep yq
 }
 
-# ACP adapters for Claude Code and Codex (OpenCode speaks ACP itself via
-# `opencode acp`). Installing them now spares the first ACP session an npx
+# ACP adapters for Claude Code and Codex (OpenCode and Antigravity speak ACP
+# themselves: `opencode acp`, `agy acp`). Installing them now spares the first ACP session an npx
 # download; without them `npx -y` still works. Each brings its agent's binary;
 # their own --version answers without it, so the checks go through to the agent.
 install_acp_adapters() {
@@ -139,46 +128,10 @@ install_acp_adapters() {
         npm_global @agentclientprotocol/claude-agent-acp @agentclientprotocol/codex-acp
 }
 
-# Antigravity's ACP server is a separate ~1 GB download whose URL changes with
-# every release, so resolve it from the ACP registry instead of pinning it.
-install_antigravity_acp() {
-    local registry=https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json
-    local arch url dest tmp
-    dest="$data_dir/agentux/antigravity-acp"
-    # Installed by an earlier first-login, before this had a unit of its own.
-    if [[ -x "$dest/agy_acp_server.par" ]]; then
-        ln -sf "$dest/agy_acp_server.par" "$HOME/.local/bin/agy-acp-server"
-        return 0
-    fi
-    case "$(uname -m)" in
-        x86_64) arch=linux-x86_64 ;;
-        aarch64) arch=linux-aarch64 ;;
-        *) echo "unsupported architecture $(uname -m)" >&2; return 1 ;;
-    esac
-    # Unpack next to the destination, not in /tmp: /tmp is a tmpfs, where the
-    # ~1 GB archive and its contents would sit in RAM, and the final mv
-    # becomes a rename.
-    mkdir -p "$data_dir/agentux" || return 1
-    tmp="$(mktemp -d -p "$data_dir/agentux" .antigravity-acp.XXXXXX)" || return 1
-    local rc=0
-    { fetch "$registry" "$tmp/registry.json" 60 \
-        && url="$(jq -er --arg a "$arch" \
-            '.agents[] | select(.id == "antigravity-acp") | .distribution.binary[$a].archive' \
-            "$tmp/registry.json")" \
-        && fetch "$url" "$tmp/acp.zip" 1020 \
-        && unzip -q "$tmp/acp.zip" -d "$tmp/out" \
-        && chmod +x "$tmp/out/"* \
-        && rm -rf "$dest" && mkdir -p "$(dirname "$dest")" && mv "$tmp/out" "$dest" \
-        && ln -sf "$dest/agy_acp_server.par" "$HOME/.local/bin/agy-acp-server"; } \
-        || rc=1
-    rm -rf "$tmp"
-    return "$rc"
-}
-
 export -f fetch run_installer until_runs npm_global opencode_installer \
     install_claude install_opencode \
     install_antigravity_cli install_codex install_dev_tools \
-    install_acp_adapters install_antigravity_acp
+    install_acp_adapters
 
 failed=()
 # run KIND NAME BUDGET FUNCTION: runs FUNCTION in its own process group under
@@ -214,20 +167,13 @@ run() {
     fi
 }
 
-if [[ "$mode" == first-login ]]; then
-    # 6 x 300s = 1800s; the unit allows 35 minutes including nm-online.
-    run required "Claude Code"     300 install_claude
-    run required "OpenCode"        300 install_opencode
-    run required "Antigravity CLI" 300 install_antigravity_cli
-    run required "Codex"           300 install_codex
-    run required "dev tools"       300 install_dev_tools
-    run optional "ACP adapters"    300 install_acp_adapters
-else
-    # ~334 MB at low priority; 1200s leaves a slow link (~3 Mbit/s) room.
-    # The unit allows 25 minutes including nm-online. It is optional for the
-    # system as a whole, but failing here lets systemd retry it later.
-    run required "Antigravity ACP server" 1200 install_antigravity_acp
-fi
+# 6 x 300s = 1800s; the unit allows 35 minutes including nm-online.
+run required "Claude Code"     300 install_claude
+run required "OpenCode"        300 install_opencode
+run required "Antigravity CLI" 300 install_antigravity_cli
+run required "Codex"           300 install_codex
+run required "dev tools"       300 install_dev_tools
+run optional "ACP adapters"    300 install_acp_adapters
 
 if (( ${#failed[@]} )); then
     echo "agentux: failed: ${failed[*]}; will retry later" >&2

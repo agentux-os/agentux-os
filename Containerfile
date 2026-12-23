@@ -376,7 +376,7 @@ RUN chmod 0755 /usr/libexec/agentux/first-login \
     && test -x "$exec_start" \
     && grep -qx 'ConditionUser=!@system' /usr/lib/systemd/user/agentuxd.service \
     && test -x /usr/bin/nm-online \
-    && systemctl --global enable agentux-first-login.service agentux-antigravity-acp.service agentuxd.service \
+    && systemctl --global enable agentux-first-login.service agentuxd.service \
     && systemctl enable agentux-profile-apply.service agentux-provision.service
 
 LABEL org.opencontainers.image.title="AgentUX" \
