@@ -1,0 +1,7 @@
+[Flatpak Repo]
+Title=AgentUX
+Url=https://download.agentuxos.org/flatpak/
+Homepage=https://agentuxos.org/
+Comment=Signed Flatpak applications published by AgentUX
+Description=Sandbox-first applications published by AgentUX, updated independently of OS image releases.
+GPGKey=

@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Register the AgentUX per-user Flatpak remote once a signing key is configured.
+# While GPGKey= is empty (before the first signed publish), exit cleanly so
+# login never fails or adds an untrusted remote.
+set -euo pipefail
+
+repo_file=${AGENTUX_FLATPAK_REPO_FILE:-/usr/share/agentux/flatpak/agentux.flatpakrepo}
+remote_name=${AGENTUX_FLATPAK_REMOTE_NAME:-agentux}
+
+if [[ ! -f $repo_file ]]; then
+    echo "agentux flatpak-remote: $repo_file not found; skipping"
+    exit 0
+fi
+
+gpg_key=$(sed -n 's/^GPGKey=//p' "$repo_file" | head -n1 | tr -d '[:space:]')
+if [[ -z $gpg_key ]]; then
+    echo "agentux flatpak-remote: GPGKey is empty in $repo_file; skipping until first signed publish"
+    exit 0
+fi
+
+exec flatpak remote-add --user --if-not-exists "$remote_name" "$repo_file"

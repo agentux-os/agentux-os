@@ -1,0 +1,20 @@
+id: org.agentuxos.Hello
+runtime: org.freedesktop.Platform
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+command: agentux-hello
+finish-args: []
+modules:
+  - name: agentux-hello
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 agentux-hello.sh /app/bin/agentux-hello
+      - install -Dm644 org.agentuxos.Hello.metainfo.xml /app/share/metainfo/org.agentuxos.Hello.metainfo.xml
+      - install -Dm644 org.agentuxos.Hello.desktop /app/share/applications/org.agentuxos.Hello.desktop
+    sources:
+      - type: file
+        path: agentux-hello.sh
+      - type: file
+        path: org.agentuxos.Hello.metainfo.xml
+      - type: file
+        path: org.agentuxos.Hello.desktop
