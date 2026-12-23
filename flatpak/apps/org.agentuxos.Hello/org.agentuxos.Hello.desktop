@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=AgentUX Hello
+Comment=Sample application from the AgentUX Flatpak repository
+Exec=agentux-hello
+Terminal=true
+Categories=Utility;
+NoDisplay=true
