@@ -1,0 +1,114 @@
+name: Flatpak repository
+
+on:
+  pull_request:
+    paths:
+      - "flatpak/**"
+      - "files/usr/share/agentux/flatpak/**"
+      - "files/usr/libexec/agentux/flatpak-remote"
+      - "files/usr/lib/systemd/user/agentux-flatpak-remote.service"
+      - ".github/scripts/build-flatpak-repo.sh"
+      - ".github/scripts/publish-flatpak.sh"
+      - "tests/flatpak-repo.sh"
+      - ".github/workflows/flatpak.yml"
+  push:
+    branches: [main]
+    paths:
+      - "flatpak/**"
+      - "files/usr/share/agentux/flatpak/**"
+      - "files/usr/libexec/agentux/flatpak-remote"
+      - "files/usr/lib/systemd/user/agentux-flatpak-remote.service"
+      - ".github/scripts/build-flatpak-repo.sh"
+      - ".github/scripts/publish-flatpak.sh"
+      - "tests/flatpak-repo.sh"
+      - ".github/workflows/flatpak.yml"
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Build with flatpak-builder, sign with FLATPAK_GPG_PRIVATE_KEY, and publish to R2"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: flatpak repo test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends flatpak gnupg ostree python3 jq shellcheck
+      - name: shellcheck
+        run: |
+          shellcheck \
+            files/usr/libexec/agentux/flatpak-remote \
+            .github/scripts/build-flatpak-repo.sh \
+            .github/scripts/publish-flatpak.sh \
+            tests/flatpak-repo.sh \
+            flatpak/apps/org.agentuxos.Hello/agentux-hello.sh
+      - name: Validate signed repository E2E
+        run: bash tests/flatpak-repo.sh --e2e
+
+  publish:
+    name: build, sign, and publish
+    needs: [test]
+    if: github.event_name == 'workflow_dispatch' && inputs.publish == true
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install flatpak-builder and tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends flatpak flatpak-builder gnupg ostree python3 jq
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub org.freedesktop.Platform//24.08 org.freedesktop.Sdk//24.08
+      - name: Import signing key
+        id: gpg
+        env:
+          FLATPAK_GPG_PRIVATE_KEY: ${{ secrets.FLATPAK_GPG_PRIVATE_KEY }}
+          FLATPAK_GPG_PASSPHRASE: ${{ secrets.FLATPAK_GPG_PASSPHRASE }}
+        run: |
+          if [ -z "$FLATPAK_GPG_PRIVATE_KEY" ]; then
+            echo "::error::FLATPAK_GPG_PRIVATE_KEY is not set in the release environment"
+            exit 1
+          fi
+          gpghome="$RUNNER_TEMP/flatpak-gnupg"
+          mkdir -p "$gpghome"
+          chmod 700 "$gpghome"
+          if [ -n "$FLATPAK_GPG_PASSPHRASE" ]; then
+            printf '%s\n' "$FLATPAK_GPG_PASSPHRASE" | gpg --homedir "$gpghome" --batch --pinentry-mode loopback --passphrase-fd 0 --import <(printf '%s' "$FLATPAK_GPG_PRIVATE_KEY")
+          else
+            printf '%s' "$FLATPAK_GPG_PRIVATE_KEY" | gpg --homedir "$gpghome" --batch --import
+          fi
+          fpr=$(gpg --homedir "$gpghome" --list-secret-keys --with-colons | awk -F: '/^fpr:/ {print $10; exit}')
+          [ -n "$fpr" ] || { echo "::error::no secret key found in FLATPAK_GPG_PRIVATE_KEY"; exit 1; }
+          echo "gpghome=$gpghome" >>"$GITHUB_OUTPUT"
+          echo "fpr=$fpr" >>"$GITHUB_OUTPUT"
+      - name: Build and sign repository
+        env:
+          GPG_HOME: ${{ steps.gpg.outputs.gpghome }}
+          GPG_SIGN_KEY: ${{ steps.gpg.outputs.fpr }}
+        run: |
+          .github/scripts/build-flatpak-repo.sh "$RUNNER_TEMP/flatpak-repo" "$RUNNER_TEMP/flatpak-build"
+      - name: Verify signed repository
+        run: |
+          export FLATPAK_USER_DIR="$RUNNER_TEMP/verify-user"
+          mkdir -p "$FLATPAK_USER_DIR"
+          flatpak remote-add --user --if-not-exists agentux-verify "$RUNNER_TEMP/flatpak-repo/agentux.flatpakrepo"
+          # Point at the local build directory while keeping the exported GPG key.
+          flatpak remote-modify --user --url="file://$RUNNER_TEMP/flatpak-repo" agentux-verify
+          flatpak remote-ls --user agentux-verify | grep -q org.agentuxos.Hello
+      - name: Publish to R2
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          .github/scripts/publish-flatpak.sh "$RUNNER_TEMP/flatpak-repo"

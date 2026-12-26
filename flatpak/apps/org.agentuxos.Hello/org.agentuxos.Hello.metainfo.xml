@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="console-application">
+  <id>org.agentuxos.Hello</id>
+  <name>AgentUX Hello</name>
+  <summary>Sample application for the signed AgentUX Flatpak repository</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0</project_license>
+  <description>
+    <p>
+      Minimal sandboxed application used to validate building, GPG-signing,
+      publishing, updating, and rolling back apps in the AgentUX Flatpak
+      repository (ADR 0019).
+    </p>
+  </description>
+  <provides>
+    <binary>agentux-hello</binary>
+  </provides>
+  <url type="homepage">https://agentuxos.org/</url>
+  <releases>
+    <release version="0.1.0" date="2026-12-23">
+      <description>
+        <p>Initial sample release.</p>
+      </description>
+    </release>
+  </releases>
+</component>

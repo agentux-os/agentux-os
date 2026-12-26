@@ -1,0 +1,12 @@
+[Unit]
+Description=Configure the AgentUX per-user Flatpak repository
+ConditionUser=!@system
+ConditionPathExists=/usr/share/agentux/flatpak/agentux.flatpakrepo
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/agentux/flatpak-remote
+
+[Install]
+WantedBy=default.target

@@ -368,6 +368,7 @@ RUN arch="$(uname -m)" \
 # plasma-setup's first-boot wizard, must not start it), or if nm-online
 # (NetworkManager), which first-login waits for the network with, goes missing.
 RUN chmod 0755 /usr/libexec/agentux/first-login \
+    && chmod 0755 /usr/libexec/agentux/flatpak-remote \
     && chmod 0755 /usr/bin/agentux \
     && chmod 0755 /usr/libexec/agentux/profile-command \
     && jq empty /usr/share/agentux/profiles/catalog.json \
@@ -376,7 +377,7 @@ RUN chmod 0755 /usr/libexec/agentux/first-login \
     && test -x "$exec_start" \
     && grep -qx 'ConditionUser=!@system' /usr/lib/systemd/user/agentuxd.service \
     && test -x /usr/bin/nm-online \
-    && systemctl --global enable agentux-first-login.service agentux-antigravity-acp.service agentuxd.service \
+    && systemctl --global enable agentux-first-login.service agentux-antigravity-acp.service agentuxd.service agentux-flatpak-remote.service \
     && systemctl enable agentux-profile-apply.service agentux-provision.service
 
 LABEL org.opencontainers.image.title="AgentUX" \

@@ -233,6 +233,12 @@ assert "agentux-first-login enabled for all users" \
     test -L /etc/systemd/user/default.target.wants/agentux-first-login.service
 assert "agentux-antigravity-acp enabled for all users" \
     test -L /etc/systemd/user/default.target.wants/agentux-antigravity-acp.service
+assert "agentux-flatpak-remote enabled for all users" \
+    test -L /etc/systemd/user/default.target.wants/agentux-flatpak-remote.service
+assert "agentux flatpak-remote helper is executable" \
+    test -x /usr/libexec/agentux/flatpak-remote
+assert "AgentUX Flatpak repo file URL" \
+    grep -qx 'Url=https://download.agentuxos.org/flatpak/' /usr/share/agentux/flatpak/agentux.flatpakrepo
 
 # Start the daemon as the user, the way its user unit does, and talk to it.
 runtime_dir="$(mktemp -d)"
